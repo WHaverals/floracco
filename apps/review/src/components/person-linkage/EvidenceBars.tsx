@@ -51,7 +51,7 @@ function contextLabel(row: WaterfallContribution): string {
   }
   if (row.comparison === "role") {
     if (label === "all other comparisons") {
-      return "one general partner, one external investor (accomandante); shown for context, not used in review order";
+      return "one general partner, one limited partner; shown for context, not used in review order";
     }
     return `${row.label} (shown for context; not used in review order)`;
   }

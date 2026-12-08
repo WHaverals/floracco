@@ -848,7 +848,7 @@ export default function Reference() {
                     {[
                       detail.narrative_contracts > 0 ? fmtContracts(detail.narrative_contracts) : "",
                       detail.narrative_sub_contracts > 0
-                        ? `${detail.narrative_sub_contracts.toLocaleString()} sub-contract${
+                        ? `${detail.narrative_sub_contracts.toLocaleString()} later act${
                             detail.narrative_sub_contracts === 1 ? "" : "s"
                           }`
                         : "",

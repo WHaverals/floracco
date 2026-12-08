@@ -87,7 +87,7 @@ function Notes({ notes }: { notes: ReactNode[] }) {
 const PRIMER_NOTES: ReactNode[] = [
   (
     <>
-      The 3,452 sub-contracts (renewals, terminations and balances) name people
+      The 3,452 later acts (renewals, terminations and balances) name people
       too, but only in their narrative text. The database does not list who
       appears in them, so they are not counted here.
     </>
@@ -432,7 +432,7 @@ const CORSINI_ROWS: PairRow[] = [
   { field: "Family name", a: "Corsini", b: "Corsini" },
   { field: "Active", a: "1631\u20131644", b: "1645\u20131657" },
   { field: "Contracts", a: "5", b: "3" },
-  { field: "Role", a: "external investor in all 5", b: "external investor in all 3" },
+  { field: "Role", a: "limited partner in all 5", b: "limited partner in all 3" },
   { field: "Firms", a: "5 firms, among them Benedetto Nomi e Tommaso Pandolfini e compagni (1638)", b: "3 firms, among them Benedetto Nomi e Tommaso Pandolfini e compagni (1645)" },
   { field: "Shared partners", span: "7 by entry number, among them Benedetto Nomi, Tommaso Pandolfini, Luca and Agostino Franceschi, Carlo and Giovanni Rinuccini" },
   { field: "Husband", a: null, b: null },
@@ -916,7 +916,7 @@ export default function PersonLinkagePrimer() {
         <p>
           Each contract in this database names the people behind a firm, its{" "}
           <span className="term">general partners</span> and its{" "}
-          <span className="term">external investors</span>. Across the 4,866
+          <span className="term">limited partners</span>. Across the 4,866
           contracts that comes to 17,495 appearances. The same person can
           appear on several contracts over many years.
           <Fn n={1} /> The registers never give these people a unique person
@@ -1202,7 +1202,7 @@ export default function PersonLinkagePrimer() {
           headA="Entry 5305"
           headB="Entry 11633"
           caption="Two person entries, as entered. Firms and partners are summarized here; the case page lists every contract."
-          ariaLabel="Entries 5305 and 11633, both Andrea di Neri Corsini, compared field by field: the father agrees, only 11633 gives a grandfather, the careers run 1631 to 1644 and 1645 to 1657, both are external investors in every contract, both appear in Benedetto Nomi e Tommaso Pandolfini e compagni, and seven partners recur."
+          ariaLabel="Entries 5305 and 11633, both Andrea di Neri Corsini, compared field by field: the father agrees, only 11633 gives a grandfather, the careers run 1631 to 1644 and 1645 to 1657, both are limited partners in every contract, both appear in Benedetto Nomi e Tommaso Pandolfini e compagni, and seven partners recur."
         />
         <p>
           Read down the table as the tool does. The names agree exactly.
@@ -1210,7 +1210,7 @@ export default function PersonLinkagePrimer() {
           Florentine families, yet the agreement earns its full weight, <Bits v={10} unit />, because the tool judges rarity on the whole name, and Andrea
           di Neri Corsini is carried by exactly these two entries in the whole
           database. The fathers agree and one grandfather is unrecorded: <Bits v={7.2} unit />, the outcome described in the previous section. Both entries
-          are external investors in every contract, a small agreement worth <Bits v={0.7} unit />. Neither has a husband to compare, so that comparison says
+          are limited partners in every contract, a small agreement worth <Bits v={0.7} unit />. Neither has a husband to compare, so that comparison says
           nothing.
         </p>
         <p>

@@ -66,8 +66,8 @@ const KIND_LINES: Record<Exclude<NetworkKind, "person">, string> = {
   placeholder: "A placeholder, by the name as entered.",
 };
 
-/** The role of a stake in running prose: "general partner", "external investor
- * (accomandante)", both, or "" with no live stake. */
+/** The role of a stake in running prose: "general partner", "limited partner",
+ * both, or "" with no live stake. */
 export function roleWords(role: string | null | undefined): string {
   if (!role) return "";
   if (role === "both") return `${roleLabel("gp").toLowerCase()} and ${roleLabel("lp").toLowerCase()}`;
@@ -738,7 +738,7 @@ export function NetworkKey({
             <i className="nw-key-dot is-role-gp" /> general partner
           </span>
           <span>
-            <i className="nw-key-dot is-role-lp" /> external investor (accomandante)
+            <i className="nw-key-dot is-role-lp" /> limited partner
           </span>
           <span>
             <i className="nw-key-dot is-role-both" /> both, on different acts

@@ -71,8 +71,8 @@ const STATUS_LABEL: Record<DbLinkStatus, string> = {
 };
 
 const TABS: { id: DbBrowseTable; label: string }[] = [
-  { id: "contract", label: "Contracts" },
-  { id: "sub_contract", label: "Sub-contracts" },
+  { id: "contract", label: "Main contracts" },
+  { id: "sub_contract", label: "Later acts" },
   { id: "person", label: "People" },
 ];
 
@@ -617,7 +617,7 @@ export default function Database() {
     [runSearch, searchArgs, results.length],
   );
 
-  // Sort options are tab-specific: contracts/sub-contracts sort by date or id;
+  // Sort options are tab-specific: main contracts/later acts sort by date or id;
   // people (no date column) by name or id. Folio is omitted — its raw strings
   // ("154r-v", "97r [ORIG. 96r]") do not sort meaningfully.
   const sortOptions: { value: string; label: string }[] =
@@ -644,7 +644,7 @@ export default function Database() {
         ? "e.g. Rucellai, lana, 7r or 1558"
         : "e.g. a firm, 25v or 3641";
 
-  // Filters: register/date/type on contract & sub-contract; gender on people.
+  // Filters: register/date/type on main contracts & later acts; gender on people.
   const showFilters =
     facets !== null && (facets.registers.length > 0 || facets.genders.length > 0);
   const registerLabel = facets?.registers.find((r) => r.folder === register)?.label ?? register;
@@ -709,7 +709,7 @@ export default function Database() {
                   className="db-new-button"
                   onClick={() => navigate("/database/contract/new")}
                 >
-                  + New contract
+                  + New main contract
                 </button>
               )}
               <div className="db-controls">
@@ -949,7 +949,7 @@ export default function Database() {
         {!isCreating && !record && !loadingRecord && !recordError && (
           <div className="db-detail-empty">
             <p className="eyebrow">Record viewer</p>
-            <h2>Pick a contract, sub-contract or person on the left</h2>
+            <h2>Pick a main contract, later act or person on the left</h2>
             <p className="muted">
               Its details, partners, places, Word summary, manuscript page and change history appear
               here. To correct a value, hover over it and click Edit.
@@ -2258,7 +2258,7 @@ function RecordDetail({
   // its provenance is its own create op's source line, not a Word summary
   // (never a partner or stake created on it).
   const created = record.history?.created ?? null;
-  const hasSubSection = record.sections.some((s) => s.title.startsWith("Sub-contracts"));
+  const hasSubSection = record.sections.some((s) => s.link_table === "sub_contract");
   const manuscriptImages = record.manuscript_images ?? [];
   const documentEditable = !record.is_deleted && (record.table === "contract" || record.table === "sub_contract");
   const documentCorrection = record.document_correction ?? null;
@@ -2266,7 +2266,7 @@ function RecordDetail({
   const counted = (n: number | undefined, word: string) => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : "");
   const depParts = deps
     ? [
-        counted(deps.sub_contract, "sub-contract"),
+        counted(deps.sub_contract, "later act"),
         counted(deps.investor, "partner"),
         counted(deps.investment, "stake"),
         counted(deps.contract_place, "place"),
@@ -2329,7 +2329,7 @@ function RecordDetail({
       ? [{ id: "rec-places", label: `Places (${record.places.count})` }]
       : []),
     ...(record.table === "contract" && (hasSubSection || !record.is_deleted)
-      ? [{ id: "rec-related", label: `Sub-contracts (${relatedSection ? relatedSection.rows.length : 0})` }]
+      ? [{ id: "rec-related", label: `Later acts (${relatedSection ? relatedSection.rows.length : 0})` }]
       : []),
     ...(record.table !== "contract" && relatedSection
       ? [{ id: "rec-related", label: relatedSection.title }]
@@ -2638,26 +2638,26 @@ function RecordDetail({
           <p className="muted">
             This entry is not attached to any contract as a partner. Entries like this usually
             come from superseded or abandoned data entry, or record a person named only in the
-            narrative of a contract or sub-contract.
+            narrative of a contract or later act.
           </p>
         </section>
       )}
 
-      {/* Each table serves at most one related-records section (sub-contracts /
-          parent contract / appears-in), and the empty-subs block below never
+      {/* Each table serves at most one related-records section (later acts /
+          main contract / appears-in), and the empty-subs block below never
           renders alongside it — so a single jump-anchor id is unambiguous. */}
       {record.sections.map((section) => (
         <section key={section.title} className="db-block" id="rec-related">
           <div className="db-block-head">
             <h3>{section.title}</h3>
-            {record.table === "contract" && section.title.startsWith("Sub-contracts") && !record.is_deleted && (
+            {record.table === "contract" && section.link_table === "sub_contract" && !record.is_deleted && (
               <button
                 type="button"
                 className="field-fix"
                 onClick={() => onOpenCreateAct(record.id)}
-                title="Add a sub-contract (disdetta, bilancio, …) to this contract"
+                title="Add a later act (disdetta, bilancio, …) to this contract"
               >
-                + Add sub-contract
+                + Add later act
               </button>
             )}
           </div>
@@ -2696,17 +2696,17 @@ function RecordDetail({
       {record.table === "contract" && !hasSubSection && !record.is_deleted && (
         <section className="db-block" id="rec-related">
           <div className="db-block-head">
-            <h3>Sub-contracts (0)</h3>
+            <h3>Later acts (0)</h3>
             <button
               type="button"
               className="field-fix"
               onClick={() => onOpenCreateAct(record.id)}
-              title="Add a sub-contract (disdetta, bilancio, …) to this contract"
+              title="Add a later act (disdetta, bilancio, …) to this contract"
             >
-              + Add sub-contract
+              + Add later act
             </button>
           </div>
-          <p className="muted">No sub-contracts are recorded on this contract yet.</p>
+          <p className="muted">No later acts are recorded on this contract yet.</p>
         </section>
       )}
 

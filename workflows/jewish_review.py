@@ -27,7 +27,7 @@ GROUP_META: dict[str, dict[str, str]] = {
         "label": "Jewish — text attests, flag is editorial only",
         "severity": "medium",
         "explanation": (
-            "The contract's narrative (or a sub-contract's) says “ebre…”, but this partner carries "
+            "The contract's narrative (or a later act's) says “ebre…”, but this partner carries "
             "only the editorial attribution. Read the narrative — if it names this person as "
             "Jewish, set “Jewish — stated in the act”. The editorial mark stays either way."
         ),
@@ -45,7 +45,7 @@ GROUP_META: dict[str, dict[str, str]] = {
         "label": "Jewish — stated flag without textual attestation",
         "severity": "low",
         "explanation": (
-            "“Stated in the act” is set, but no narrative on the contract or its sub-contracts "
+            "“Stated in the act” is set, but no narrative on the contract or its later acts "
             "contains “ebre…”. Verify the flag against the text and the manuscript."
         ),
     },
@@ -175,7 +175,7 @@ def flags(connection: sqlite3.Connection, ruled: set[int] | None = None) -> list
               AND i.jewish_db = 1 AND i.is_jewish = 0 AND {_ATTESTS}"""
     ):
         who = _who(r["fn"], r["ln"], "unnamed partner")
-        firm = (r["firm"] or "").strip() or f"Contract {r['cid']}"
+        firm = (r["firm"] or "").strip() or f"Main contract {r['cid']}"
         add("jewish_text_attests", "contract", r["cid"], f"{who} · {firm}",
             {"kind": "partner_field", "field": "is_jewish", "investor_id": str(r["iid"])},
             key_suffix=str(r["iid"]))
@@ -212,7 +212,7 @@ def flags(connection: sqlite3.Connection, ruled: set[int] | None = None) -> list
               AND i.is_jewish = 1 AND NOT {_ATTESTS}"""
     ):
         who = _who(r["fn"], r["ln"], "unnamed partner")
-        firm = (r["firm"] or "").strip() or f"Contract {r['cid']}"
+        firm = (r["firm"] or "").strip() or f"Main contract {r['cid']}"
         add("jewish_stated_unattested", "contract", r["cid"], f"{who} · {firm}",
             {"kind": "partner_field", "field": "is_jewish", "investor_id": str(r["iid"])},
             key_suffix=str(r["iid"]))

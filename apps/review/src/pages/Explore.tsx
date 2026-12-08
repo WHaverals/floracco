@@ -36,8 +36,8 @@ const KIND_ROUTE: Record<SearchResult["kind"], string> = {
 };
 
 const KIND_NOUN: Record<SearchResult["kind"], string> = {
-  contract: "Contract",
-  sub_contract: "Sub-contract",
+  contract: "Main contract",
+  sub_contract: "Later act",
   person: "Person entry",
 };
 
@@ -120,7 +120,7 @@ export default function Explore() {
         </div>
         <p className="muted hub-search-hint">
           Words combine with AND · "quotes" for exact phrases · diacritics optional (niccolo finds
-          Niccolò) · a number also finds the contract, sub-contract and person entry that carry it.
+          Niccolò) · a number also finds the contract, later act and person entry that carry it.
         </p>
       </header>
 

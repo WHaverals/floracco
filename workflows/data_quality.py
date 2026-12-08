@@ -54,7 +54,7 @@ COLUMN_LABELS: dict[str, str] = {
 }
 
 # Stored role codes (investment.type) as worklist titles show them.
-ROLE_WORDS: dict[str, str] = {"gp": "General partner", "lp": "External investor (accomandante)"}
+ROLE_WORDS: dict[str, str] = {"gp": "General partner", "lp": "Limited partner"}
 
 
 def is_placeholder_text(value: Any) -> bool:
@@ -128,9 +128,9 @@ GROUP_META: dict[str, dict[str, str]] = {
         "explanation": "No general partner (accomandatario) is recorded. Check the source and add a partner or correct a partner's role.",
     },
     "missing_sub_type": {
-        "label": "Sub-contract type missing",
+        "label": "Later act type missing",
         "severity": "medium",
-        "explanation": "This sub-contract has no type (balance / renewal / termination / variation). Set it from the source.",
+        "explanation": "This later act has no type (balance / renewal / termination / variation). Set it from the source.",
     },
     "orphan_stake": {
         "label": "Stake with no partner",
@@ -147,7 +147,7 @@ GROUP_META: dict[str, dict[str, str]] = {
 
 def _firm(name: Any, cid: Any) -> str:
     name = (name or "").strip()
-    return name or f"Contract {cid}"
+    return name or f"Main contract {cid}"
 
 
 def flags(connection: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -261,7 +261,7 @@ def flags(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     ):
         add("no_gp", "contract", r["cid"], _firm(r["firm"], r["cid"]), {"kind": "review_partners", "field": None})
 
-    # 9. sub-contract missing its type — but NOT a fully-blank placeholder row (no parent,
+    # 9. later act missing its type — but NOT a fully-blank placeholder row (no parent,
     # no date, no firm): that is cruft, surfaced in the maintainer integrity report for a
     # human to complete or delete, not a reviewer "set the type" task.
     for r in connection.execute(
@@ -321,7 +321,7 @@ def flags(connection: sqlite3.Connection) -> list[dict[str, Any]]:
             f"SELECT contract_id AS scid, sub_firm_name AS firm, {col} AS bad FROM sub_contract "
             f"WHERE is_deleted=0 AND {_placeholder_sql().format(col=col)}", tokens
         ):
-            sub_name = (r["firm"] or "").strip() or f"Sub-contract {r['scid']}"
+            sub_name = (r["firm"] or "").strip() or f"Later act {r['scid']}"
             add("placeholder_text", "sub_contract", r["scid"], f"{sub_name} · {COLUMN_LABELS.get(col, col)} = “{r['bad']}”",
                 {"kind": "edit", "field": col}, key_suffix=col)
     for col in _existing_columns(connection, "person", PLACEHOLDER_COLUMNS["person"]):

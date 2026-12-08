@@ -193,11 +193,10 @@ export function actRowLine(data: NetworkCircle, actId: number): string | null {
  * every act, since the career line and the answer already say the count.
  *
  * Checked against the API on 1 November 2026: 4166 at one step, "As general
- * partner on one act, Leonardo Tempi signed with 6 co-signers; as external
- * investor (accomandante) on 8 acts, with 34." (3 entries met him in both roles,
+ * partner on one act, Leonardo Tempi signed with 6 co-signers; as limited
+ * partner on 8 acts, with 34." (3 entries met him in both roles,
  * so 6 + 34 exceeds the 37); 11298, "As general partner on one act, Inghilese
- * Lotti signed with 2 co-signers; as external investor (accomandante) on 2 acts,
- * with 10."; null for 5308, 11311 and 5732, one role throughout. */
+ * Lotti signed with 2 co-signers; as limited partner on 2 acts, with 10."; null for 5308, 11311 and 5732, one role throughout. */
 export function roleLine(data: NetworkCircle, centreName: string): string | null {
   const roleOn = new Map<number, string | null>();
   for (const a of data.appearances) if (a.person === data.centre) roleOn.set(a.act, a.role);
@@ -224,7 +223,7 @@ export function roleLine(data: NetworkCircle, centreName: string): string | null
   const withM = m === 0 ? "none" : few(m);
   return (
     `As general partner on ${acts(gpActs)}, ${centreName} signed with ${withN}; ` +
-    `as external investor (accomandante) on ${acts(lpActs)}, with ${withM}.`
+    `as limited partner on ${acts(lpActs)}, with ${withM}.`
   );
 }
 

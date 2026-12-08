@@ -5314,7 +5314,7 @@ a.db-history-subject:hover {
   width: 20%;
 }
 
-/* "External investor" stays on one line; "(accomandante)" takes the second. */
+/* The role cell keeps room for "General partner" / "Limited partner". */
 .partners-table tbody td:nth-child(3) .partner-cell-value {
   min-width: 7.9em;
 }
@@ -11148,7 +11148,7 @@ a.db-history-subject:hover {
   }
 }
 
-/* The Database rail's four tabs as a two-by-two grid: "Sub-contracts" and
+/* The Database rail's four tabs as a two-by-two grid: "Later acts" and
    "Needs review" no longer break mid-word, at any rail width. */
 .db-tabs-grid {
   display: grid;
@@ -13277,7 +13277,7 @@ li.is-lit > .nw-cosigner {
 
 /* The role, step 5 (docs/network/step5_contract.md §2). The colour: a mark's
    fill by the role the entry held in this circle, in Find's series colours
-   (general partner, external investor, both on different acts); no role
+   (general partner, limited partner, both on different acts); no role
    recorded keeps the dot colour. The shapes stay: the square takes the fill,
    the hollow diamond's stroke takes the colour, the hub ring and the lines
    are unchanged; a selected mark keeps the selection dress. */

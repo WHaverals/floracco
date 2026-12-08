@@ -121,7 +121,7 @@ function dbTypeForRow(dbRowId: string, dbRow: Record<string, string | number | n
     return "contract";
   }
   const subType = String(dbRow.sub_type ?? "").trim().toLowerCase();
-  return subType || "sub-contract";
+  return subType || "later act";
 }
 
 /** Word-label ↔ DB-type verdicts, read from the matcher's per-link

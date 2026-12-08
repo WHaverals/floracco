@@ -243,8 +243,8 @@ export default function ContractDrawer({
             )}
           </p>
           <h3>
-            {/* the record's title is the firm name, or "Contract N" when none is recorded */}
-            {!current ? "…" : current.title === `Contract ${id}` ? <span className="muted">No firm name recorded</span> : current.title}
+            {/* the record's title is the firm name, or "Main contract N" when none is recorded */}
+            {!current ? "…" : current.title === `Main contract ${id}` ? <span className="muted">No firm name recorded</span> : current.title}
             {current?.is_deleted && <span className="db-hidden-badge">Hidden</span>}
           </h3>
         </div>

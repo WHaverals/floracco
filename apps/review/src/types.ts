@@ -267,7 +267,7 @@ export type ReferenceRecordsResponse = {
   usage_parts: Record<string, number>;
   /** The rail's number: the live contracts that record the term (= record_total). */
   usage_total: number;
-  /** Contracts plus sub-contracts whose narrative contains the term's text. */
+  /** Contracts plus later acts whose narrative contains the term's text. */
   narrative_mentions: number;
   narrative_contracts: number;
   narrative_sub_contracts: number;
@@ -1121,7 +1121,7 @@ export type WordEntryDetail = {
 export type HistoryEntry = {
   id: string;
   kind: "edit" | "added" | "removed" | "restored" | "created" | "hidden" | "dismissed";
-  /** Contract, Sub-contract, Person entry, Partner, Stake, Place, Needs review. */
+  /** Main contract, Later act, Person entry, Partner, Stake, Place, Needs review. */
   tag: string;
   /** Whom or what the line is about when it is not the record itself. */
   subject: string | null;

@@ -25,7 +25,7 @@ export const CORSINI_CIRCLE: CircleData = {
       "name": "Andrea di Neri Corsini",
       "active": "1631–1644",
       "acts": 5,
-      "role": "external investor in all 5",
+      "role": "limited partner in all 5",
       "contracts_total": 5
     },
     {
@@ -33,7 +33,7 @@ export const CORSINI_CIRCLE: CircleData = {
       "name": "Andrea di Neri di Lorenzo Corsini",
       "active": "1645–1657",
       "acts": 3,
-      "role": "external investor in all 3",
+      "role": "limited partner in all 3",
       "contracts_total": 3
     }
   ],

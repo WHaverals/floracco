@@ -4,12 +4,12 @@ import type { DbBrowseTable, HistoryEntry } from "../types";
 
 /* A record's change history (UI review 2026-10-14; LOG 2026-10-27): every logged
  * change that concerns the page — the record itself, and for a contract its
- * partners, stakes, places and sub-contracts — one line per action, worded by the
+ * partners, stakes, places and later acts — one line per action, worded by the
  * server. Times are shown in the reader's own time zone. */
 
 const COVERS: Record<DbBrowseTable, string> = {
-  contract: "This contract, its partners and their person entries, stakes, places and sub-contracts",
-  sub_contract: "This sub-contract",
+  contract: "This contract, its partners and their person entries, stakes, places and later acts",
+  sub_contract: "This later act",
   person: "This person's entry and their appearances on contracts",
 };
 const FOLD_AT = 10;

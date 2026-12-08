@@ -33,10 +33,10 @@ export function prettyFolio(range: string | null | undefined): string {
   return `cc. ${parts.join("–")}`;
 }
 
-/** Table + number from a db id: "sub_contract:18" → "Sub-contract 18". */
+/** Table + number from a db id: "sub_contract:18" → "Later act 18". */
 function dbRowIdLabel(dbRowId: string): string {
   const [table, num] = dbRowId.split(":");
-  const noun = table === "sub_contract" ? "Sub-contract" : "Contract";
+  const noun = table === "sub_contract" ? "Later act" : "Main contract";
   return num ? `${noun} ${num}` : noun;
 }
 
@@ -57,8 +57,8 @@ export function caseLabel(item: CasePreview): { primary: string; secondary: stri
 }
 
 /** Typed label for a database record heading, built from the row itself.
- *  Subs: "Sub-contract · variation" (always has a type). Contracts: "Contract · {firm}"
- *  when a firm is recorded, else "Contract" (firm is blank when the firm is just its
+ *  Later acts: "Later act · variation" (always has a type). Main contracts: "Main contract · {firm}"
+ *  when a firm is recorded, else "Main contract" (firm is blank when the firm is just its
  *  partners). The registration date trails as the secondary line. */
 export function dbRecordLabel(
   dbRowId: string,
@@ -69,8 +69,8 @@ export function dbRecordLabel(
   const date = text("registration_date");
   if (table === "sub_contract") {
     const type = text("sub_type");
-    return { primary: type ? `Sub-contract · ${type}` : "Sub-contract", secondary: date };
+    return { primary: type ? `Later act · ${type}` : "Later act", secondary: date };
   }
   const firm = text("firm_name");
-  return { primary: firm ? `Contract · ${firm}` : "Contract", secondary: date };
+  return { primary: firm ? `Main contract · ${firm}` : "Main contract", secondary: date };
 }

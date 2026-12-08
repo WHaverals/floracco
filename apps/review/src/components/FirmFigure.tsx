@@ -337,7 +337,7 @@ export default function FirmFigure({
   };
 
   /** The mark of a cell: the dot for a general partner, the hollow ring for an
-   * external investor, the dot in a ring for both, the hollow diamond through
+   * limited partner, the dot in a ring for both, the hollow diamond through
    * heirs, the square for a non-person row; a faint dot with no role recorded. */
   const mark = (row: NetworkFirmRow, cell: NetworkFirmCell, cx: number, cy: number): ReactNode => {
     if (row.kind !== "person") return <rect className="nw-firm-mark is-square" x={cx - CELL_R} y={cy - CELL_R} width={2 * CELL_R} height={2 * CELL_R} />;
@@ -546,7 +546,7 @@ export function FirmKey({ data }: { data: NetworkFirm }) {
         <i className="nw-key-dot" /> general partner
       </span>
       <span>
-        <i className="nw-firm-key-ring" /> external investor (accomandante)
+        <i className="nw-firm-key-ring" /> limited partner
       </span>
       {both && (
         <span>

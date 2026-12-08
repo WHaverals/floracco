@@ -126,7 +126,7 @@ const ROLE_LABEL = "Role on the stake";
 const COLOUR_BY_ROLE = "Colour by role";
 const ROLE_BOXES: { role: NetworkRole; label: string }[] = [
   { role: "gp", label: "General partners" },
-  { role: "lp", label: "External investors (accomandanti)" },
+  { role: "lp", label: "Limited partners" },
 ];
 const roleShown = (role: NetworkRole) => roleLabel(role).toLowerCase();
 const ROLE_LINE = (n: number, m: number, role: NetworkRole) =>

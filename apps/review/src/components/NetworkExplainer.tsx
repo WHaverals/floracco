@@ -27,8 +27,8 @@ import NetworkFigure from "./NetworkFigure";
  *   widest line;
  * - 3102 is general partner on 1540 (1771, Giuseppe Martini e compagni), 1624
  *   (1774, Giuseppe Martire e compagni) and 4409 (1794, Giuseppe Martire e
- *   compagno) and external investor on 3880 and 4419; coloured by role, 8185
- *   is general partner, 3102 both, the other seven external investors;
+ *   compagno) and limited partner on 3880 and 4419; coloured by role, 8185
+ *   is general partner, 3102 both, the other seven limited partners;
  * - between the firm's registrations 4 stayed, 3 left and 2 joined (1786 to
  *   1795), 1, 5 and 6 (1795 to 1801), 4, 3 and 5 (1801 to 1803); 8185 is on
  *   4419 and not on 4666; 9424, Ferdinando Morelli with no father's name, is
@@ -129,8 +129,8 @@ export default function NetworkExplainer() {
       <p>
         An <span className="term">act</span>, on these pages, is the registration of one accomandita, a limited partnership,
         as entered from the registers at the Archivio di Stato in Florence. It names the partners in two
-        roles: <span className="term">general partners</span>, who managed the firm and were liable for all its debt, and{" "}
-        <span className="term">external investors (accomandanti)</span>, who put in a set sum and could lose only that. Each
+        roles: <span className="term">general partners (accomandatari)</span>, who managed the firm and were liable for all its debt, and{" "}
+        <span className="term">limited partners (accomandanti)</span>, who put in a set sum and could lose only that. Each
         name on an act is a <span className="term">person entry</span>, as it was entered; a name spelled another way, or
         written without the father's name, could start a new entry, so one person may stand as several.
         The examples come from one Florentine silk firm, <i>Ferdinando Morelli e compagni</i>,
@@ -159,7 +159,7 @@ export default function NetworkExplainer() {
               <i className="nw-key-dot is-role-gp" /> general partner
             </span>
             <span>
-              <i className="nw-key-dot is-role-lp" /> external investor (accomandante)
+              <i className="nw-key-dot is-role-lp" /> limited partner
             </span>
             <span>
               <i className="nw-key-dot is-role-both" /> both, on different acts
@@ -179,7 +179,7 @@ export default function NetworkExplainer() {
       <p>
         The role is read from each entry's stake on each act.{" "}
         <Link to="/network/person/8185?steps=1&colour=role">Coloured by role</Link>, the circle shows entry
-        8185 as general partner, seven of his co-signers as external investors, and Vannuccini in a third
+        8185 as general partner, seven of his co-signers as limited partners, and Vannuccini in a third
         colour: an investor in this firm, he is general partner on three acts of 1771, 1774 and 1794 in
         the same circle. The colour reads only the acts in the circle, so an entry can
         take another colour in another circle.

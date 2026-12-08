@@ -8,7 +8,7 @@ created row). A full rebuild takes ~0.5 s on this corpus, so "rebuild the whole
 thing" IS the incremental strategy.
 
 Scope: database rows only — contracts (narrative + activity phrase + linked
-place names), sub-contracts (narrative), and people (all name parts plus
+place names), later acts (narrative), and people (all name parts plus
 husband names, professions, and residences from their investor rows, which is
 what lets a search for "battiloro" find the gold-beaters themselves).
 
@@ -37,8 +37,8 @@ SNIPPET_OPEN = "«"  # «
 SNIPPET_CLOSE = "»"  # »
 
 KIND_LABELS = {
-    "contract": "Contracts",
-    "sub_contract": "Sub-contracts",
+    "contract": "Main contracts",
+    "sub_contract": "Later acts",
     "person": "People",
 }
 # Bumped when what build() writes changes, so an index built by an older

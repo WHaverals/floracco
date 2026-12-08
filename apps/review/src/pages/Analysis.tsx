@@ -40,11 +40,11 @@ const COLUMN_LABELS: Record<string, string> = {
   place_name: "Place",
   investors: "Partners",
   total_investors: "Partners",
-  sub_contracts: "Sub-contracts",
-  later_acts: "Sub-contracts",
+  sub_contracts: "Later acts",
+  later_acts: "Later acts",
   sub_type: "Type",
   act_type: "Type",
-  acts: "Sub-contracts",
+  acts: "Later acts",
   role: "Role",
   investments: "Stakes",
   min: "Fewest",
@@ -120,7 +120,7 @@ const FILTER_DEFS: Record<Subject, FilterDef[]> = {
     { key: "gender_women", label: "Women", value: null },
     { key: "gender_men", label: "Men", value: null },
     { key: "role_gp", label: "General partner", value: null },
-    { key: "role_lp", label: "External investor (accomandante)", value: null },
+    { key: "role_lp", label: "Limited partner", value: null },
     { key: "via_proxy", label: "Via proxy", value: null },
     { key: "jewish", label: "Jewish (recorded or attributed)", value: null },
     // The partner's own title and profession only (never a husband's, father's or grandfather's title).
@@ -353,7 +353,7 @@ function ResultView({
     };
   }, [result, beginExport]);
   // A contract number links only when the column is the one contract_id: with
-  // two (a sub-contract beside its parent), which is which cannot be told.
+  // two (a later act beside its main contract), which is which cannot be told.
   const idCols = result.columns.flatMap((c, i) => (c === "contract_id" ? [i] : []));
   const idCol = idCols.length === 1 ? idCols[0] : -1;
   const total = result.truncated ? result.total_rows : result.row_count;

@@ -112,7 +112,7 @@ export default function Hub() {
           <p className="home-figures">
             <span className="home-fig-num">{stats.contracts.toLocaleString()}</span> accomandite
             <span className="home-fig-dot">·</span>
-            <span className="home-fig-num">{stats.acts.toLocaleString()}</span> sub-contracts
+            <span className="home-fig-num">{stats.acts.toLocaleString()}</span> later acts
             <span className="home-fig-dot">·</span>
             <span className="home-fig-num">{stats.people.toLocaleString()}</span> people
           </p>
@@ -127,7 +127,7 @@ export default function Hub() {
                   <span className="legend-swatch is-acc" /> accomandite
                 </span>
                 <span className="legend-item">
-                  <span className="legend-swatch is-acts" /> sub-contracts
+                  <span className="legend-swatch is-acts" /> later acts
                 </span>
               </div>
             </div>
@@ -154,7 +154,7 @@ export default function Hub() {
           </form>
           <p className="muted hub-search-hint">
             Press Enter to search the full corpus · words combine with AND · "quotes" for exact phrases · a
-            number also finds the contract, sub-contract and person entry that carry it.
+            number also finds the contract, later act and person entry that carry it.
           </p>
           <div className="hub-grid home-explore-grid">
             {TOOLS.filter((tool) => !isToolHidden(tool.key)).map((tool) => (
@@ -192,7 +192,7 @@ export default function Hub() {
               </p>
             </div>
             <div className="home-callout-item">
-              <h3>External investor(s)</h3>
+              <h3>Limited partner(s)</h3>
               <p>
                 invest a specific sum for a set period of time (usually 3 to 5 years), can only lose as
                 much as they invest, and are not allowed to interfere with the firm's management.

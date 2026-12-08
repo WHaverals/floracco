@@ -527,7 +527,7 @@ export default function AddInvestorPanel({
                   if (next === "gp" && !cash.trim()) setCash("0");
                 }}
               >
-                <option value="lp">External investor (accomandante): provides capital</option>
+                <option value="lp">Limited partner (accomandante): provides capital</option>
                 <option value="gp">General partner (accomandatario): runs the firm</option>
               </select>
             </label>

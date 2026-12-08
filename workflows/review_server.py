@@ -961,7 +961,7 @@ def save_decision(decision: ReviewDecision) -> dict[str, Any]:
 # Read-only database browser (Stage: /database tool)
 #
 # Lets a reviewer inspect the structured SQLite mirror entity-first (contracts,
-# sub-contracts, people) with foreign keys resolved to human-readable values and
+# later acts, people) with foreign keys resolved to human-readable values and
 # the linked Word source(s) surfaced. This endpoint never writes to SQLite.
 # ---------------------------------------------------------------------------
 
@@ -2062,7 +2062,7 @@ def contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str, An
     if subs:
         sections.append(
             {
-                "title": f"Sub-contracts ({len(subs)})",
+                "title": f"Later acts ({len(subs)})",
                 "columns": ["Type", "Date", "Folio", "Firm"],
                 "link_table": "sub_contract",
                 "rows": [
@@ -2079,7 +2079,7 @@ def contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str, An
                 ],
             }
         )
-    title, subtitle = record_heading("Contract", raw_id, data.get("firm_name"), record_locator(data))
+    title, subtitle = record_heading("Main contract", raw_id, data.get("firm_name"), record_locator(data))
     register = register_label(data.get("series"), data.get("folder"))
     return {
         "table": "contract",
@@ -2108,7 +2108,7 @@ def sub_contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str
         "SELECT * FROM sub_contract WHERE contract_id = ?", (raw_id,)
     ).fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Sub-contract not found.")
+        raise HTTPException(status_code=404, detail="Later act not found.")
     data = dict(row)
     archive_ref = " / ".join(
         str(part) for part in (data.get("archive"), data.get("series"), data.get("folder")) if part
@@ -2135,7 +2135,7 @@ def sub_contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str
         if main:
             sections.append(
                 {
-                    "title": "Parent contract",
+                    "title": "Main contract",
                     "columns": ["Firm", "Date", "Folio"],
                     "link_table": "contract",
                     "rows": [
@@ -2152,7 +2152,7 @@ def sub_contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str
             )
 
     title, subtitle = record_heading(
-        "Sub-contract",
+        "Later act",
         raw_id,
         data.get("sub_firm_name"),
         str(data.get("sub_type") or "").strip(),
@@ -2218,7 +2218,7 @@ def person_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str, Any]
     def recorded_as(c: sqlite3.Row) -> str:
         roles = sorted({part.strip().lower() for part in str(c["roles"] or "").split(",") if part.strip()})
         words = [
-            {"gp": "general partner", "lp": "external investor"}.get(role, role) for role in roles
+            {"gp": "general partner", "lp": "limited partner"}.get(role, role) for role in roles
         ]
         if c["heirs_of"]:
             words.append("through heirs")
@@ -2272,7 +2272,7 @@ def person_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str, Any]
         if cid in (None, ""):
             continue
         targets.setdefault(
-            f"contract:{cid}", c["firm_name"] or f"Contract {cid}"
+            f"contract:{cid}", c["firm_name"] or f"Main contract {cid}"
         )
     cap = 24
     word_sources, total = word_sources_via_contracts(list(targets.items()), cap=cap)
@@ -2489,7 +2489,7 @@ def db_search(
                 {
                     "id": str(r["contract_id"]),
                     "row_id": f"contract:{r['contract_id']}",
-                    "title": (r["firm_name"] or "").strip() or f"Contract {r['contract_id']}",
+                    "title": (r["firm_name"] or "").strip() or f"Main contract {r['contract_id']}",
                     "meta": search_meta(
                         r["registration_date"], r["folio"], r["folder"], series=r["series"]
                     ),
@@ -2511,7 +2511,7 @@ def db_search(
                 {
                     "id": str(r["contract_id"]),
                     "row_id": f"sub_contract:{r['contract_id']}",
-                    "title": (r["sub_firm_name"] or "").strip() or f"Sub-contract {r['contract_id']}",
+                    "title": (r["sub_firm_name"] or "").strip() or f"Later act {r['contract_id']}",
                     "meta": search_meta(
                         r["registration_date"], r["folio"], r["folder"], r["sub_type"], series=r["series"]
                     ),
@@ -2614,7 +2614,7 @@ def register_number(series: str | None, folder: str | None) -> str:
 
 def record_locator(data: dict[str, Any]) -> str:
     """'Mercanzia 10831 · c. 7r · 1445-04-19': the archival address of a contract
-    or sub-contract row, as far as the row records it."""
+    or later-act row, as far as the row records it."""
     register = register_label(data.get("series"), data.get("folder"))
     if register == NO_REGISTER_LABEL:
         register = "no register recorded"
@@ -2626,10 +2626,10 @@ def record_locator(data: dict[str, Any]) -> str:
 
 def record_heading(kind: str, raw_id: Any, name: Any, *details: str) -> tuple[str, str]:
     """(title, subtitle) for a record page. The title is the firm's name when the
-    row has one, else 'Contract 63'. The subtitle carries the number only when the
+    row has one, else 'Main contract 63'. The subtitle carries the number only when the
     title does not, then the locator and any further detail, and says so when no
     name is recorded — so the header's best line is never 'Main contract · 63'
-    above 'Contract 63'."""
+    above 'Main contract 63'."""
     name_text = str(name or "").strip()
     title = name_text or f"{kind} {raw_id}"
     parts = [f"{kind} {raw_id}" if name_text else "", *details, "" if name_text else "no firm name recorded"]
@@ -2676,7 +2676,7 @@ def register_facets(rows: list[Any]) -> list[dict[str, Any]]:
 def db_facets(table: str) -> dict[str, Any]:
     """Facet values for the browse filters: registers (trimmed folder + count),
     a by-decade year histogram, the actual year span, and sub-types. Registers /
-    dates apply only to contracts & sub-contracts; people carry neither."""
+    dates apply only to contracts & later acts; people carry neither."""
     if table not in DB_BROWSE_TABLES:
         raise HTTPException(status_code=400, detail="Unknown table.")
     empty: dict[str, Any] = {
@@ -2916,7 +2916,7 @@ def db_reference_records(
                     {
                         "id": str(r["contract_id"]),
                         "row_id": f"contract:{r['contract_id']}",
-                        "title": (r["firm_name"] or "").strip() or f"Contract {r['contract_id']}",
+                        "title": (r["firm_name"] or "").strip() or f"Main contract {r['contract_id']}",
                         "meta": search_meta(r["registration_date"], r["folio"], r["folder"]),
                     }
                 )
@@ -2928,7 +2928,7 @@ def db_reference_records(
         # honest signal from the structured links above. For an unused term this
         # shows whether it is a genuine missing-link candidate (in the text) or a
         # stray spelling (absent). Case-insensitive substring; a rough but useful count,
-        # kept apart for contracts and sub-contracts so the page can say which.
+        # kept apart for contracts and later acts so the page can say which.
         narrative_contracts = narrative_sub_contracts = 0
         if (value or "").strip():
             like = f"%{value}%"
@@ -5450,7 +5450,7 @@ def _entry_word_sources(
     if not acts:
         return []
     targets = [
-        (f"contract:{contract_id}", act["firm_name"] or f"Contract {contract_id}")
+        (f"contract:{contract_id}", act["firm_name"] or f"Main contract {contract_id}")
         for contract_id, act in acts.items()
     ]
     sources, _total = word_sources_via_contracts(
@@ -6319,10 +6319,10 @@ ANALYSIS_LIBRARY: list[dict[str, Any]] = [
         "id": "corpus_totals",
         "group": "Overview",
         "title": "Corpus totals",
-        "description": "How many contracts, sub-contracts, people, places and currencies the database holds.",
+        "description": "How many contracts, later acts, people, places and currencies the database holds.",
         "chart": "none",
         "sql": "SELECT 'contracts' AS item, COUNT(*) AS n FROM contract WHERE is_deleted = 0\n"
-        "UNION ALL SELECT 'sub-contracts', COUNT(*) FROM sub_contract s\n"
+        "UNION ALL SELECT 'later acts', COUNT(*) FROM sub_contract s\n"
         "  JOIN contract c ON c.contract_id = s.main_contract_id AND c.is_deleted = 0 WHERE s.is_deleted = 0\n"
         "UNION ALL SELECT 'people', COUNT(*) FROM person WHERE is_deleted = 0\n"
         "UNION ALL SELECT 'places', COUNT(*) FROM place\n"
@@ -6386,17 +6386,17 @@ ANALYSIS_LIBRARY: list[dict[str, Any]] = [
     {
         "id": "acts_per_contract",
         "group": "Structure",
-        "title": "Contracts ranked by number of sub-contracts",
-        "description": "Each contract with its count of sub-contracts (terminations, variations, …).",
+        "title": "Contracts ranked by number of later acts",
+        "description": "Each contract with its count of later acts (terminations, variations, …).",
         "chart": "none",
-        "sql": "SELECT s.main_contract_id AS contract_id, COUNT(*) AS sub_contracts FROM sub_contract s\n"
+        "sql": "SELECT s.main_contract_id AS contract_id, COUNT(*) AS later_acts FROM sub_contract s\n"
         "JOIN contract c ON c.contract_id = s.main_contract_id AND c.is_deleted = 0\n"
-        "WHERE s.is_deleted = 0 GROUP BY s.main_contract_id ORDER BY sub_contracts DESC",
+        "WHERE s.is_deleted = 0 GROUP BY s.main_contract_id ORDER BY later_acts DESC",
     },
     {
         "id": "investments_by_role",
         "group": "Structure",
-        "title": "Stakes by role (general partner vs external investor)",
+        "title": "Stakes by role (general partner vs limited partner)",
         "description": "A stake shared by several partners counts once.",
         "chart": "bar",
         "sql": "SELECT v.type AS role, COUNT(*) AS investments FROM investment v\n"
@@ -6484,7 +6484,7 @@ ANALYSIS_LIBRARY: list[dict[str, Any]] = [
     {
         "id": "gp_lp_per_contract",
         "group": "Structure",
-        "title": "General partners and external investors per contract (fewest, average, most)",
+        "title": "General partners and limited partners per contract (fewest, average, most)",
         "description": "Each person counts once, even when several share one stake or one person holds several.",
         "chart": "none",
         # Partners are PEOPLE reached through investor_group, never investment rows:
@@ -6696,13 +6696,13 @@ ANALYSIS_LIBRARY: list[dict[str, Any]] = [
     {
         "id": "later_acts_by_type",
         "group": "Structure",
-        "title": "Sub-contracts by type",
-        "description": "Registered sub-contracts by type; a contract may have several or none.",
+        "title": "Later acts by type",
+        "description": "Registered later acts by type; a contract may have several or none.",
         "chart": "bar",
-        "sql": "SELECT s.sub_type, COUNT(*) AS sub_contracts\n"
+        "sql": "SELECT s.sub_type, COUNT(*) AS later_acts\n"
         "FROM sub_contract s JOIN contract c ON c.contract_id = s.main_contract_id AND c.is_deleted = 0\n"
         "WHERE s.is_deleted = 0 AND s.sub_type NOT IN ('', '0') AND s.sub_type IS NOT NULL\n"
-        "GROUP BY s.sub_type ORDER BY sub_contracts DESC",
+        "GROUP BY s.sub_type ORDER BY later_acts DESC",
     },
 ]
 
@@ -7270,7 +7270,7 @@ _FIND_JOINT = (
     "JOIN investment inv ON inv.investment_id = ig.investment_id AND inv.is_deleted = 0 WHERE ig.is_deleted = 0)))"
 )
 
-# Live later acts (sub-contracts); the outer contract's own hiding is tested on c.
+# Live later acts (table sub_contract); the outer contract's own hiding is tested on c.
 _FIND_ACTS = "FROM sub_contract s WHERE s.is_deleted = 0"
 # The act types as stored, in the order the figures list them.
 FIND_ACT_TYPES = ("termination", "variation", "balance", "renewal")
@@ -7360,7 +7360,7 @@ FIND_CONTRACT_CONDITIONS: dict[str, dict[str, Any]] = {
     "act": {
         "menu": "with a later act (termination, variation, balance or renewal)",
         "choices": {
-            "any": FindChoice("with at least one later act (sub-contract)", _find_act(None), "with no later act (sub-contract)"),
+            "any": FindChoice("with at least one later act", _find_act(None), "with no later act"),
             "termination": FindChoice("with a recorded termination", _find_act("termination"), "with no recorded termination"),
             "variation": FindChoice("with a recorded variation", _find_act("variation"), "with no recorded variation"),
             "balance": FindChoice("with a recorded balance", _find_act("balance"), "with no recorded balance"),
@@ -7402,11 +7402,11 @@ FIND_PARTNER_CONDITIONS: dict[str, dict[str, Any]] = {
         "choices": {"yes": FindChoice("is a woman", "COALESCE(pe.is_woman, 0) = 1", "is not a woman")},
     },
     "role": {
-        "menu": "is a general partner, or an external investor",
+        "menu": "is a general partner, or a limited partner",
         "choices": {
             "gp": FindChoice("is a general partner", _find_role("gp"), "is not a general partner"),
             "lp": FindChoice(
-                "is an external investor (accomandante)", _find_role("lp"), "is not an external investor (accomandante)"
+                "is a limited partner", _find_role("lp"), "is not a limited partner"
             ),
         },
     },
@@ -8335,7 +8335,7 @@ _FIND_GROUP_WORDS = {
     # line the first part holds the contracts that also have a partner stated
     # Jewish in the act, so it must not name the matching partner.
     "provenance": {"stated": "with a partner stated Jewish in the act", "attributed": "on editorial attribution alone"},
-    "role": {"gp": "general partner", "lp": "external investor (accomandante)"},
+    "role": {"gp": "general partner", "lp": "limited partner"},
 }
 
 
@@ -8674,7 +8674,7 @@ def find_partners_sql(query: dict[str, Any], which: str) -> dict[str, Any]:
     )
     role = (
         "(SELECT group_concat(CASE inv.type WHEN 'gp' THEN 'general partner' WHEN 'lp' THEN "
-        f"'external investor (accomandante)' ELSE inv.type END, {_FIND_SEP}) FROM investor_group ig "
+        f"'limited partner' ELSE inv.type END, {_FIND_SEP}) FROM investor_group ig "
         "JOIN investment inv ON inv.investment_id = ig.investment_id AND inv.is_deleted = 0 "
         "WHERE ig.investor_id = i.investor_id AND ig.is_deleted = 0)"
     )
@@ -9211,14 +9211,14 @@ FIND_FIGURES: dict[str, dict[str, Any]] = {
         "definition": "By registration date.",
     },
     "acts": {
-        "label": "Sub-contracts (later acts)",
+        "label": "Later acts",
         "value": "{acts}",
         "detail": "on {contracts} contracts: {types}",
         "orphans": "{orphans} more point to a missing contract",
         "types": {"termination": ("termination", "terminations"), "variation": ("variation", "variations"),
                   "balance": ("balance", "balances"), "renewal": ("renewal", "renewals")},
         "other_type": "{n} of type “{type}”",
-        "definition": "Every sub-contract, except any set aside.",
+        "definition": "Every later act, except any set aside.",
     },
     "termination": {
         "label": "Contracts with a recorded termination",
@@ -9229,7 +9229,7 @@ FIND_FIGURES: dict[str, dict[str, Any]] = {
     "woman": {
         "label": "Contracts with a woman partner",
         "value": "{n}",
-        "detail": "of the {base} with partners recorded ({share}); as general partner on {gp}, as external investor on {lp}",
+        "detail": "of the {base} with partners recorded ({share}); as general partner on {gp}, as limited partner on {lp}",
         "definition": "A partner recorded as a woman; her role as recorded for the money she put in.",
     },
     "places": {
@@ -9287,7 +9287,7 @@ FIND_STARTING: list[dict[str, Any]] = [
         {"spec": {}, "view": {"view": "count", "by": "currency"}, "library": "currency_frequency", "same": "currency"},
         {"library": "currency_totals", "why": "Adds up capital, which Find does not do yet."},
         {"library": "funding_composition", "why": "Sets each contract's cash against its stated capital."},
-        {"open": "Capital over time, and general partners' capital against external investors'",
+        {"open": "Capital over time, and general partners' capital against limited partners'",
          "waits": "Waits for the register's question on exchange rates between currencies (§6)."},
     ]},
     {"group": "Who invested", "items": [
@@ -11730,9 +11730,9 @@ def db_record(table: str, record_id: str, include_hidden: bool = False) -> dict[
 # A record page lists every logged change that concerns it, not only changes to
 # its own row (UI review 2026-10-14; LOG 2026-10-27). A contract: its own row,
 # its partners (removed ones too), their stakes and stake links, its places, the
-# arrival, hiding and restoring of its sub-contracts, and its partners' person
+# arrival, hiding and restoring of its later acts, and its partners' person
 # entries while they are partners on it. A person: their entry, their
-# appearances on contracts and the stakes they hold. A sub-contract: its own row.
+# appearances on contracts and the stakes they hold. A later act: its own row.
 # "Not an issue" decisions from Needs review show as quiet lines. Pure reading:
 # the op-log is never changed. One user action (several rows) reads as one line.
 
@@ -11820,7 +11820,7 @@ def _cash_text(value: Any) -> str:
 
 
 def _role_text(code: Any, cash: Any) -> str:
-    """'external investor (accomandante), 6000' — role in prose with its capital."""
+    """'limited partner, 6000' — role in prose with its capital."""
     role = data_quality.ROLE_WORDS.get(str(code or ""), str(code or "")).lower()
     cash_text = _cash_text(cash)
     return ", ".join(part for part in (role, cash_text) if part)
@@ -12273,7 +12273,7 @@ def _describe_action(scope: _HistoryScope, group: list[dict[str, Any]]) -> dict[
             entry["kind"], entry["text"] = "restored", "restored to the contract"
     elif own_life:
         lead = own_life[0]
-        entry["tag"] = {"contract": "Contract", "sub_contract": "Sub-contract", "person": "Person entry"}[scope.table]
+        entry["tag"] = {"contract": "Main contract", "sub_contract": "Later act", "person": "Person entry"}[scope.table]
         entry["kind"], entry["text"] = {
             "create": ("created", "added to the database"),
             "delete": ("hidden", "hidden"),
@@ -12283,8 +12283,8 @@ def _describe_action(scope: _HistoryScope, group: list[dict[str, Any]]) -> dict[
         lead = sub_life[0]
         sid = _pk_value(lead, "contract_id") or 0
         sub_type = (scope.sub_contracts.get(sid) or {}).get("sub_type")
-        entry["tag"] = "Sub-contract"
-        entry["subject"] = f"Sub-contract {sid}" + (f" ({sub_type})" if sub_type else "")
+        entry["tag"] = "Later act"
+        entry["subject"] = f"Later act {sid}" + (f" ({sub_type})" if sub_type else "")
         entry["link"] = {"kind": "sub_contract", "id": str(sid)}
         entry["kind"], entry["text"] = {
             "create": ("added", "added"), "delete": ("hidden", "hidden"), "restore": ("restored", "restored from hidden"),
@@ -12341,7 +12341,7 @@ def _describe_action(scope: _HistoryScope, group: list[dict[str, Any]]) -> dict[
             entry["subject"] = lookup_value(connection, "place", "place_id", place_id, "place_name") or f"place #{place_id}"
             entry["link"] = {"kind": "place", "id": str(place_id)} if place_id else None
         else:
-            entry["tag"] = {"contract": "Contract", "sub_contract": "Sub-contract", "person": "Person entry"}.get(table, "Record")
+            entry["tag"] = {"contract": "Main contract", "sub_contract": "Later act", "person": "Person entry"}.get(table, "Record")
         edit(lead)
     elif scope.table != "person" and ops_of("person", "delete", "restore"):
         lead = ops_of("person", "delete", "restore")[0]
@@ -12893,7 +12893,7 @@ def global_search(q: str = "", expand: str = "", limit: int = 0) -> dict[str, An
                     {
                         "kind": "contract",
                         "ref": str(row["contract_id"]),
-                        "title": (row["firm_name"] or "").strip() or f"Contract {row['contract_id']}",
+                        "title": (row["firm_name"] or "").strip() or f"Main contract {row['contract_id']}",
                         "meta": search_meta(row["registration_date"], row["folio"], row["folder"]),
                     }
                 )
@@ -12906,7 +12906,7 @@ def global_search(q: str = "", expand: str = "", limit: int = 0) -> dict[str, An
                     {
                         "kind": "sub_contract",
                         "ref": str(row["contract_id"]),
-                        "title": (row["sub_firm_name"] or "").strip() or f"Sub-contract {row['contract_id']}",
+                        "title": (row["sub_firm_name"] or "").strip() or f"Later act {row['contract_id']}",
                         "meta": search_meta(row["registration_date"], row["folio"], row["folder"], row["sub_type"]),
                     }
                 )
@@ -12998,7 +12998,7 @@ def db_check_number(number: int) -> dict[str, Any]:
         "free": False,
         "existing": {
             "id": str(row["contract_id"]),
-            "title": (row["firm_name"] or "").strip() or f"Contract {row['contract_id']}",
+            "title": (row["firm_name"] or "").strip() or f"Main contract {row['contract_id']}",
             "date": row["registration_date"],
             "folio": row["folio"],
             "folder": row["folder"],
@@ -13445,7 +13445,7 @@ def _word_date_flags(connection: sqlite3.Connection) -> list[dict[str, Any]]:
             continue
         table, _, pk = rid.partition(":")
         name = (firms.get(int(pk)) if table == "contract" else subs.get(int(pk))) or ""
-        name = name.strip() or (f"Contract {pk}" if table == "contract" else f"Sub-contract {pk}")
+        name = name.strip() or (f"Main contract {pk}" if table == "contract" else f"Later act {pk}")
         tracked = c["tier"] == "tracked_change"
         out.append({
             "key": f"{table}:{pk}:word_date_differs",
@@ -13727,7 +13727,7 @@ def create_contract(payload: ContractCreate) -> dict[str, Any]:
             if taken:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"Contract {payload.register_number} already exists — if this belongs to that contract, add it as a sub-contract instead.",
+                    detail=f"Main contract {payload.register_number} already exists — if this belongs to that contract, add it as a later act instead.",
                 )
             new_id = payload.register_number
         else:
@@ -13784,7 +13784,7 @@ def create_sub_contract(payload: SubContractCreate) -> dict[str, Any]:
             (payload.main_contract_id,),
         ).fetchone()
         if not parent:
-            raise HTTPException(status_code=404, detail="Parent contract not found.")
+            raise HTTPException(status_code=404, detail="Main contract not found.")
         new_id = _next_id(connection, "sub_contract", "contract_id")
         data: dict[str, Any] = {
             "contract_id": new_id,
@@ -14022,7 +14022,7 @@ def create_investor(payload: InvestorCreate) -> dict[str, Any]:
         } if payload.new_person else {}),
     })
     if payload.join_investment_id is None and payload.role not in ("gp", "lp"):
-        raise HTTPException(status_code=400, detail="Choose general partner or external investor (accomandante).")
+        raise HTTPException(status_code=400, detail="Choose general partner (accomandatario) or limited partner (accomandante).")
     connection = open_db()
     try:
         contract = connection.execute(
@@ -14256,7 +14256,7 @@ def contract_persons(contract_id: str) -> dict[str, Any]:
             person["identity_hint"] = _person_identity_hint(status)
         return {
             "contract_id": str(contract_id),
-            "contract_title": contract["firm_name"] or f"Contract {contract_id}",
+            "contract_title": contract["firm_name"] or f"Main contract {contract_id}",
             "contract_date": display_date(contract["registration_date"]),
             "persons": persons,
         }

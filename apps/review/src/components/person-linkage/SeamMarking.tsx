@@ -193,8 +193,8 @@ export default function SeamMarking({
     const gp = person.role_profile?.gp ?? 0;
     const lp = person.role_profile?.lp ?? 0;
     if (gp && !lp) return "all as general partner";
-    if (lp && !gp) return "all as external investor (accomandante)";
-    return [gp ? `${gp} as general partner` : "", lp ? `${lp} as external investor` : ""].filter(Boolean).join(", ");
+    if (lp && !gp) return "all as limited partner";
+    return [gp ? `${gp} as general partner` : "", lp ? `${lp} as limited partner` : ""].filter(Boolean).join(", ");
   })();
   const unmarkedIds = new Set(seam?.unmarked ?? []);
 

@@ -64,14 +64,14 @@ export default function CreateRecordForm({
   const [saving, setSaving] = useState(false);
   const [activityCheck, setActivityCheck] = useState<LookupCheck>("idle");
   const debounce = useRef<number | undefined>(undefined);
-  // Typed, unsaved input (the register select is left out: the sub-contract
+  // Typed, unsaved input (the register select is left out: the later act
   // form pre-fills it from the parent).
   const dirty =
     [folio, date, registerNumber, endDate, renewalMonths, firmName, activity, total, docText, source].some(
       (v) => v.trim() !== "",
     ) ||
     (customRegister && (series.trim() !== "" || folder.trim() !== ""));
-  useUnsavedChange(dirty && !saving, table === "contract" ? "the new contract" : "the new sub-contract");
+  useUnsavedChange(dirty && !saving, table === "contract" ? "the new main contract" : "the new later act");
 
   const [registersFailed, setRegistersFailed] = useState(false);
   useEffect(() => {
@@ -218,12 +218,12 @@ export default function CreateRecordForm({
       <header className="db-record-head">
         <div className="db-record-titles">
           <p className="eyebrow">
-            {table === "contract" ? "New contract" : "New sub-contract"}
+            {table === "contract" ? "New main contract" : "New later act"}
           </p>
-          <h2>{table === "contract" ? "Add a contract" : `Add a sub-contract${parent ? ` · ${parent.title}` : ""}`}</h2>
+          <h2>{table === "contract" ? "Add a main contract" : `Add a later act${parent ? ` · ${parent.title}` : ""}`}</h2>
           {table === "sub_contract" && parent && (
             <p className="muted create-parent-line">
-              Parent: <strong>{parent.title}</strong> ({parent.subtitle}) — sub-contracts often sit in a{" "}
+              Main contract: <strong>{parent.title}</strong> ({parent.subtitle}) — later acts often sit in a{" "}
               <em>later</em> register than their contract; check the register below.
             </p>
           )}
@@ -294,7 +294,7 @@ export default function CreateRecordForm({
           </label>
         ) : (
           <label className="create-field">
-            <span className="create-label">Sub-contract type</span>
+            <span className="create-label">Later act type</span>
             <select value={subType} onChange={(e) => setSubType(e.target.value)}>
               {SUB_TYPES.map((t) => (
                 <option key={t} value={t}>
@@ -319,7 +319,7 @@ export default function CreateRecordForm({
         )}
 
         <label className="create-field">
-          <span className="create-label">{table === "contract" ? "Firm name (optional)" : "Firm name (only if it differs from the parent)"}</span>
+          <span className="create-label">{table === "contract" ? "Firm name (optional)" : "Firm name (only if it differs from the main contract)"}</span>
           <input value={firmName} onChange={(e) => setFirmName(e.target.value)} placeholder="sotto nome di…" />
         </label>
 
@@ -343,15 +343,15 @@ export default function CreateRecordForm({
 
       {numberTaken && (
         <div className="create-warning">
-          <strong>Contract {numberTaken.id} already exists</strong> — {numberTaken.title} ·{" "}
+          <strong>Main contract {numberTaken.id} already exists</strong> — {numberTaken.title} ·{" "}
           {recordedDate(numberTaken.date) || "no date"} · c. {numberTaken.folio} · reg. {numberTaken.folder}. If what you are
-          adding is a sub-contract <em>of</em> it (modifica, disdetta, …):
+          adding is a later act <em>of</em> it (modifica, disdetta, …):
           <button
             type="button"
             className="pill-button"
             onClick={() => navigate(`/database/sub_contract/new?parent=${numberTaken.id}`, LEAVE_UNSAVED)}
           >
-            Add as sub-contract of contract {numberTaken.id} →
+            Add as a later act of contract {numberTaken.id} →
           </button>
         </div>
       )}
@@ -419,7 +419,7 @@ export default function CreateRecordForm({
           Cancel
         </button>
         <button type="button" className="pill-button is-active" onClick={submit} disabled={saving}>
-          {saving ? "Creating…" : table === "contract" ? "Create contract" : "Create sub-contract"}
+          {saving ? "Creating…" : table === "contract" ? "Create main contract" : "Create later act"}
         </button>
       </div>
       {error && <p className="error-text">{error}</p>}

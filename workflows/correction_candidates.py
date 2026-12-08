@@ -76,8 +76,8 @@ REASON_META: dict[str, tuple[str, str, int, str]] = {
     "db_register_differs": ("word_db_conflict", "medium", 55, "Register / provenance differs from the Word source"),
     "db_register_missing": ("word_db_conflict", "medium", 55, "Register / provenance missing relative to the Word source"),
     "db_date_missing": ("db_intrinsic", "high", 88, "Registration date is missing (0000-00-00)"),
-    "orphan_main_contract": ("db_intrinsic", "high", 80, "Sub-contract points to a missing main contract"),
-    "missing_sub_type": ("db_intrinsic", "medium", 58, "Sub-contract type is blank"),
+    "orphan_main_contract": ("db_intrinsic", "high", 80, "Later act points to a missing main contract"),
+    "missing_sub_type": ("db_intrinsic", "medium", 58, "Later act type is blank"),
     "person_no_name": ("db_intrinsic", "medium", 56, "Person record has no name"),
     "numerical_discrepancy": ("db_intrinsic", "low", 30, "Database flags a numerical discrepancy"),
     "missing_firm_name": ("db_intrinsic", "low", 25, "Firm name is missing"),
@@ -478,7 +478,7 @@ def build_family3(
         out.append(make_candidate(
             db_row_id=rid, field=None, reason_code="orphan_main_contract",
             db_value=norm(r["main_contract_id"]), word_value=None,
-            explanation=f"This sub-contract points to main contract #{norm(r['main_contract_id']) or '—'}, which "
+            explanation=f"This later act points to main contract #{norm(r['main_contract_id']) or '—'}, which "
             "does not exist in the database. The referential link is broken — needs a reviewer's eyes.",
             evidence=ev(rid),
         ))
@@ -488,7 +488,7 @@ def build_family3(
         out.append(make_candidate(
             db_row_id=rid, field="sub_type", reason_code="missing_sub_type",
             db_value="", word_value=None,
-            explanation="The sub-contract type is blank. Determine the type (termination, renewal, variation, "
+            explanation="The later act type is blank. Determine the type (termination, renewal, variation, "
             "balance) from the linked Word source.",
             evidence=ev(rid),
         ))
