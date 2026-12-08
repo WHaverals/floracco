@@ -319,7 +319,7 @@ export default function CreateRecordForm({
         )}
 
         <label className="create-field">
-          <span className="create-label">{table === "contract" ? "Firm name (optional)" : "Firm name (only if it differs from the main contract)"}</span>
+          <span className="create-label">{table === "contract" ? "Firm name (optional)" : "Firm name in this act (leave blank if it is the same as the main contract)"}</span>
           <input value={firmName} onChange={(e) => setFirmName(e.target.value)} placeholder="sotto nome di…" />
         </label>
 

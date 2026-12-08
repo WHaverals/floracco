@@ -10,7 +10,7 @@ const FACT_FIELDS: [string, string][] = [
   ["folio", "Folio"],
   ["sub_type", "Type"],
   ["firm_name", "Firm"],
-  ["sub_firm_name", "Sub-firm"],
+  ["sub_firm_name", "Firm in this act"],
   ["total", "Amount"],
 ];
 

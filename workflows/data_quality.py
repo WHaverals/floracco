@@ -39,7 +39,7 @@ PLACEHOLDER_COLUMNS: dict[str, list[str]] = {
 # The same columns as the record page labels them, for worklist titles.
 COLUMN_LABELS: dict[str, str] = {
     "firm_name": "Firm name",
-    "sub_firm_name": "Sub-firm name",
+    "sub_firm_name": "Firm name in this act",
     "folio": "Folio",
     "document": "Narrative",
     "first_name": "First name",

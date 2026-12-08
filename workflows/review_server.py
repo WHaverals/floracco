@@ -139,7 +139,7 @@ CORRECTABLE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
         "document": {"label": "Narrative (document)", "input_type": "textarea"},
     },
     "sub_contract": {
-        "sub_firm_name": {"label": "Sub-firm name", "input_type": "text"},
+        "sub_firm_name": {"label": "Firm name in this act", "input_type": "text"},
         "sub_type": {
             "label": "Type",
             "input_type": "enum",
@@ -2115,7 +2115,7 @@ def sub_contract_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str
     )
     corrections = proposals_for_row(f"sub_contract:{raw_id}")
     fields = [
-        record_field("Sub-firm name", "sub_contract", "sub_firm_name", data.get("sub_firm_name"), display_text(data.get("sub_firm_name")), corrections),
+        record_field("Firm name in this act", "sub_contract", "sub_firm_name", data.get("sub_firm_name"), display_text(data.get("sub_firm_name")), corrections),
         record_field("Type", "sub_contract", "sub_type", data.get("sub_type"), display_text(data.get("sub_type")), corrections),
         record_field("Registration date", "sub_contract", "registration_date", data.get("registration_date"), display_date(data.get("registration_date")), corrections),
         record_field("End date", "sub_contract", "end_date", data.get("end_date"), display_date(data.get("end_date")), corrections),
@@ -2325,20 +2325,25 @@ def person_detail(connection: sqlite3.Connection, raw_id: str) -> dict[str, Any]
     }
 
 
-def search_meta(date: Any, folio: Any, folder: Any, sub_type: Any = None, series: Any = None) -> str:
+def search_meta(
+    date: Any, folio: Any, folder: Any, sub_type: Any = None, series: Any = None, of_contract: str = ""
+) -> str:
     """Readable one-line meta for a search result.
 
     Placeholder dates (``0000-00-00``) are suppressed — they are a known
     data-quality issue, not information — and the register folder is shown so
     a result can be located archivally even when the firm name is blank. Pass
     ``series`` too where it is at hand so the rows with swapped series/folder
-    columns still read "reg. 10842" rather than "reg. Mercanzia".
+    columns still read "reg. 10842" rather than "reg. Mercanzia". A later act
+    leads with its main contract (``of_contract``, from
+    ``search_index.of_main_contract``): "of contract 1639 · variation · …".
     """
     date_text = str(date or "").strip()
     if date_text == "0000-00-00":
         date_text = "no date"
     number = register_number(series, folder) if series is not None else str(folder or "").strip()
     parts = [
+        of_contract,
         str(sub_type or "").strip(),
         date_text,
         f"c. {str(folio).strip()}" if str(folio or "").strip() else "",
@@ -2501,7 +2506,8 @@ def db_search(
                 f"SELECT COUNT(*) AS c FROM sub_contract {where}", params
             ).fetchone()["c"]
             rows = connection.execute(
-                f"SELECT contract_id, registration_date, folio, sub_firm_name, sub_type, folder, series "
+                f"SELECT contract_id, registration_date, folio, sub_firm_name, sub_type, folder, series, "
+                "main_contract_id, (SELECT 1 FROM contract mc WHERE mc.contract_id = sub_contract.main_contract_id) AS main_found "
                 f"FROM sub_contract {where} "
                 f"ORDER BY CASE WHEN CAST(contract_id AS TEXT) = ? THEN 0 ELSE 1 END, {order_body} "
                 "LIMIT ? OFFSET ?",
@@ -2513,7 +2519,8 @@ def db_search(
                     "row_id": f"sub_contract:{r['contract_id']}",
                     "title": (r["sub_firm_name"] or "").strip() or f"Later act {r['contract_id']}",
                     "meta": search_meta(
-                        r["registration_date"], r["folio"], r["folder"], r["sub_type"], series=r["series"]
+                        r["registration_date"], r["folio"], r["folder"], r["sub_type"], series=r["series"],
+                        of_contract=search_index.of_main_contract(r["main_contract_id"], r["main_found"]),
                     ),
                 }
                 for r in rows
@@ -7526,7 +7533,7 @@ def _find_int(value: Any, what: str, low: int, high: int) -> int:
 def _find_fold(text: Any) -> str:
     """How a word and a stored spelling are compared: case, accents and the
     curly apostrophe ignored. For finding only; what is shown stays as stored."""
-    return _lookup_norm(text).replace("’", "'")
+    return _lookup_norm(text)
 
 
 def _find_values(entry: dict[str, Any], values_in: Any) -> list[Any]:
@@ -12861,8 +12868,10 @@ def _strip_accents(text: str) -> str:
 
 
 def _lookup_norm(text: Any) -> str:
-    """Normalization for FINDING existing lookup values only — never for storing."""
-    return re.sub(r"\s+", " ", _strip_accents(str(text or "").lower())).strip()
+    """Normalization for FINDING existing lookup values only — never for storing.
+    Case, accents, spacing and the style of apostrophe (’ or ') are ignored."""
+    folded = str(text or "").lower().translate(reference_match.APOSTROPHE_FOLD)
+    return re.sub(r"\s+", " ", _strip_accents(folded)).strip()
 
 
 @app.get("/api/search")
@@ -12898,7 +12907,9 @@ def global_search(q: str = "", expand: str = "", limit: int = 0) -> dict[str, An
                     }
                 )
             row = connection.execute(
-                "SELECT contract_id, sub_firm_name, sub_type, registration_date, folio, folder FROM sub_contract WHERE contract_id = ? AND is_deleted = 0",
+                "SELECT contract_id, sub_firm_name, sub_type, registration_date, folio, folder, main_contract_id, "
+                "(SELECT 1 FROM contract mc WHERE mc.contract_id = sub_contract.main_contract_id) AS main_found "
+                "FROM sub_contract WHERE contract_id = ? AND is_deleted = 0",
                 (int(term),),
             ).fetchone()
             if row:
@@ -12907,7 +12918,10 @@ def global_search(q: str = "", expand: str = "", limit: int = 0) -> dict[str, An
                         "kind": "sub_contract",
                         "ref": str(row["contract_id"]),
                         "title": (row["sub_firm_name"] or "").strip() or f"Later act {row['contract_id']}",
-                        "meta": search_meta(row["registration_date"], row["folio"], row["folder"], row["sub_type"]),
+                        "meta": search_meta(
+                            row["registration_date"], row["folio"], row["folder"], row["sub_type"],
+                            of_contract=search_index.of_main_contract(row["main_contract_id"], row["main_found"]),
+                        ),
                     }
                 )
             row = connection.execute(
@@ -13048,14 +13062,15 @@ def db_similar(folder: str, folio: str = "", date: str = "") -> dict[str, Any]:
 
 @app.get("/api/db/lookup/{kind}")
 def db_lookup(kind: str, q: str = "") -> dict[str, Any]:
-    """Typeahead over a lookup list. Matching is diacritic/case-insensitive for
-    FINDING only; the returned values are the raw stored phrases, verbatim.
+    """Typeahead over a lookup list. Matching ignores case, accents and the style
+    of apostrophe for FINDING only; the returned values are the raw stored phrases, verbatim.
     Usage counts let the encoder prefer an existing identical phrase without the
     platform ever suggesting a merge."""
     meta = LOOKUP_KINDS.get(kind)
     if not meta:
         raise HTTPException(status_code=400, detail="Unknown lookup kind.")
     needle = _lookup_norm(q)
+    typed = q.strip()
     connection = open_db()
     try:
         # The same count the Reference page shows for the term (live contracts only).
@@ -13073,7 +13088,13 @@ def db_lookup(kind: str, q: str = "") -> dict[str, Any]:
         rank = 0 if norm == needle else (1 if norm.startswith(needle) else 2)
         item = {"id": row["id"], "value": value, "used": usage.get(row["id"], 0)}
         if norm == needle:
-            exact = item
+            # Several recorded phrases can read alike (’ and ', a capital). The one
+            # identical to what was typed is the one a save reuses, so it wins;
+            # failing that, the most used of the look-alikes is the one to show.
+            if value.strip() == typed:
+                exact = item
+            elif exact is None or (exact["value"].strip() != typed and item["used"] > exact["used"]):
+                exact = item
         scored.append((rank, -item["used"], value, item))
     scored.sort(key=lambda t: t[:3])
     return {"values": [t[3] for t in scored[:8]], "exact": exact}
@@ -13486,11 +13507,13 @@ def _attach_flag_meta(connection: sqlite3.Connection, items: list[dict[str, Any]
     for pks in chunks(by_table.get("sub_contract", set())):
         marks = ",".join("?" * len(pks))
         for r in connection.execute(
-            f"SELECT contract_id, registration_date, folio, folder, series, sub_type FROM sub_contract "
-            f"WHERE contract_id IN ({marks})", pks
+            f"SELECT contract_id, registration_date, folio, folder, series, sub_type, main_contract_id, "
+            "(SELECT 1 FROM contract mc WHERE mc.contract_id = sub_contract.main_contract_id) AS main_found "
+            f"FROM sub_contract WHERE contract_id IN ({marks})", pks
         ):
             meta[("sub_contract", str(r["contract_id"]))] = search_meta(
-                r["registration_date"], r["folio"], r["folder"], r["sub_type"], series=r["series"]
+                r["registration_date"], r["folio"], r["folder"], r["sub_type"], series=r["series"],
+                of_contract=search_index.of_main_contract(r["main_contract_id"], r["main_found"]),
             )
     for pks in chunks(by_table.get("person", set())):
         marks = ",".join("?" * len(pks))
@@ -13768,7 +13791,7 @@ def create_contract(payload: ContractCreate) -> dict[str, Any]:
 @serialized_write
 def create_sub_contract(payload: SubContractCreate) -> dict[str, Any]:
     reject_placeholder_text(**{
-        "Sub-firm name": payload.sub_firm_name, "Folio": payload.folio, "Series": payload.series,
+        "Firm name in this act": payload.sub_firm_name, "Folio": payload.folio, "Series": payload.series,
         "Folder": payload.folder, "Narrative": payload.document,
     })
     if payload.sub_type not in SUB_TYPES:

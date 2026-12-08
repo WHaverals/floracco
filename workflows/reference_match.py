@@ -69,15 +69,29 @@ _FRAC = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3"}
 _NUM = re.compile(r"\d+(?:/\d+)?")
 
 
+# Typographic apostrophes, rewritten to the plain one. For FINDING and matching
+# only: the stored term keeps the apostrophe it was entered with.
+APOSTROPHE_FOLD = str.maketrans({"’": "'", "‘": "'", "`": "'", "´": "'"})
+
+
 def _strip_accents(s: str) -> str:
-    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    """Plain ASCII letters: accents dropped, typographic apostrophes kept as ``'``.
+
+    The ASCII fold DELETES every non-ASCII character it cannot decompose, so the
+    apostrophes are rewritten first. (They used to be rewritten after it, which
+    did nothing: a curly ``’`` had already vanished and glued its neighbours
+    together, ``d’arte`` -> ``darte``, so such a term never met its
+    straight-apostrophe twin.) A caller that needs any other such character, a
+    fraction for one, must rewrite it before calling."""
+    return unicodedata.normalize("NFKD", s.translate(APOSTROPHE_FOLD)).encode("ascii", "ignore").decode()
 
 
 def _currency_normalize(s: str) -> str:
-    s = _strip_accents(s.lower())
+    s = s.lower()
     for k, v in _FRAC.items():
-        s = s.replace(k, v)
-    s = s.replace("’", "'").replace("`", "'").replace("´", "'")
+        # before the ASCII fold, which would read ½ as the digits "12"
+        s = s.replace(k, f" {v} ")
+    s = _strip_accents(s)
     s = re.sub(r"\bd'", " ", s)          # elided d'oro -> oro
     s = s.replace("'", " ")
     # compound lira:soldi notations (7:10, 7.10) -> "lira 7 soldo 10"
@@ -230,7 +244,6 @@ def activity_signature(raw: str) -> tuple:
     consistently), so distinct activities never collapse.
     """
     s = _strip_accents(raw.lower())
-    s = s.replace("’", "'").replace("`", "'").replace("´", "'")
     s = re.sub(r"\bd'", " ", s)
     s = s.replace("'", " ")
     s = re.sub(r"[^a-z ]", " ", s)
@@ -335,7 +348,6 @@ def place_signature(raw: str) -> str:
     """Accent/case/punctuation-normalized exact key. Preserves every word and the
     descriptor (no toponym stripping), so only trivially-identical strings match."""
     s = _strip_accents(raw.lower())
-    s = s.replace("’", "'").replace("`", "'").replace("´", "'")
     s = re.sub(r"\s*,\s*", ", ", s)
     s = re.sub(r"\s+", " ", s)
     return s.strip(" .,")

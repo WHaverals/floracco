@@ -170,8 +170,8 @@ export default function LookupCombobox({
           </span>
         ) : exact ? (
           <span className="lookup-status is-new">
-            A new phrase, stored exactly as typed. A recorded phrase differs from it only in capitals, accents or
-            spacing: “{exact.value}” ({usedOn(exact.used)}).
+            A new phrase, stored exactly as typed. A recorded phrase differs from it only in capitals, accents,
+            apostrophes or spacing: “{exact.value}” ({usedOn(exact.used)}).
           </span>
         ) : (
           <span className="lookup-status is-new">A new phrase, stored exactly as typed.</span>

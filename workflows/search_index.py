@@ -43,7 +43,19 @@ KIND_LABELS = {
 }
 # Bumped when what build() writes changes, so an index built by an older
 # version is rebuilt once instead of waiting for the next write to main.db.
-INDEX_FORMAT = "2"
+# 3: a later act's meta names its main contract ("of contract 1639 · …").
+INDEX_FORMAT = "3"
+
+
+def of_main_contract(main_id: object, found: object) -> str:
+    """'of contract 1639': the main contract a later act belongs to, for the grey
+    line under it, since a later act's own number is a separate series (later act
+    1675 is on contract 1639, not on contract 1675). 'of missing contract 100'
+    when no such contract row exists; '' when none is recorded."""
+    raw = str(main_id or "").strip()
+    if raw in ("", "0"):
+        return ""
+    return f"of contract {raw}" if found else f"of missing contract {raw}"
 
 KIND_ORDER = ["contract", "sub_contract", "person"]
 
@@ -128,9 +140,11 @@ def build(main_db_path: Path, search_db_path: Path | None = None) -> dict[str, A
                 )
             )
 
+        contract_ids = {str(r[0]) for r in src.execute("SELECT contract_id FROM contract")}
         for r in src.execute("SELECT * FROM sub_contract WHERE is_deleted = 0"):
             sub_date = str(r["registration_date"] or "").strip()
             meta_parts = [
+                of_main_contract(r["main_contract_id"], str(r["main_contract_id"]) in contract_ids),
                 str(r["sub_type"] or "").strip(),
                 sub_date if sub_date not in ("", "0000-00-00") else "no date",
                 f"c. {str(r['folio'] or '').strip()}" if str(r["folio"] or "").strip() else "",
