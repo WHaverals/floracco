@@ -90,7 +90,7 @@ GROUP_META: dict[str, dict[str, str]] = {
     "broken_economic_sector": {
         "label": "Economic activity not in the list",
         "severity": "high",
-        "explanation": "The economic activity points to an entry that no longer exists, so it shows blank. Set it from the source.",
+        "explanation": "The economic activity points to an entry missing from the activity list. Set it from the source.",
     },
     "missing_reg_date": {
         "label": "Missing registration date",

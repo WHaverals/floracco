@@ -101,10 +101,20 @@ function cellText(column: string, cell: string | number | null): string {
   return String(cell);
 }
 
+/** A cell that says nothing is recorded: empty, an undated contract, no activity. */
+function saysNothing(column: string, cell: string | number | null): boolean {
+  return (
+    cell == null ||
+    cell === "" ||
+    (column === "registration_date" && cell === UNDATED) ||
+    (column === "activity" && cell === "not recorded")
+  );
+}
+
 function compareCells(column: string, a: string | number | null, b: string | number | null, desc: boolean): number {
-  // Empty cells, and undated contracts, stay last whichever way the column runs.
-  const emptyA = a == null || a === "" || (column === "registration_date" && a === UNDATED);
-  const emptyB = b == null || b === "" || (column === "registration_date" && b === UNDATED);
+  // Cells with nothing recorded stay last whichever way the column runs.
+  const emptyA = saysNothing(column, a);
+  const emptyB = saysNothing(column, b);
   if (emptyA || emptyB) return emptyA === emptyB ? 0 : emptyA ? 1 : -1;
   const order =
     typeof a === "number" && typeof b === "number"

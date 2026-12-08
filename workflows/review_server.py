@@ -1014,6 +1014,32 @@ def lookup_value(
     return row["v"] if row and row["v"] not in (None, "") else None
 
 
+# The word each lookup list goes by in a sentence, where it is not the kind itself.
+LOOKUP_LIST_WORDS = {"economic_activity": "activity"}
+
+
+def no_entry_chosen(entry_id: Any) -> bool:
+    """Nothing recorded: empty, or the 0 the archive export wrote for none."""
+    return entry_id is None or str(entry_id).strip() in ("", "0", "0.0")
+
+
+def missing_entry_text(kind: str, entry_id: Any) -> str:
+    """How every screen names a pointer whose entry is gone from its list
+    (economic_activity 1725). A lost label and no label are different facts, so
+    this never reads "not recorded"."""
+    shown = str(entry_id).strip()
+    shown = shown[:-2] if shown.endswith(".0") else shown
+    return f"entry {shown}, missing from the {LOOKUP_LIST_WORDS.get(kind, kind)} list"
+
+
+def lookup_text(kind: str, entry_id: Any, name: Any) -> str | None:
+    """A lookup value for reading: the stored phrase, the missing-entry wording
+    when the pointer leads nowhere, None when nothing is recorded."""
+    if name not in (None, ""):
+        return str(name)
+    return None if no_entry_chosen(entry_id) else missing_entry_text(kind, entry_id)
+
+
 def display_text(value: Any) -> str:
     if value in (None, ""):
         return "—"
@@ -1613,12 +1639,14 @@ def relink_field(
     """An FK field that re-points to a lookup row (title/place/currency/activity).
     Shows the resolved phrase + a `relink` descriptor the UI uses to pick an
     existing phrase, create one verbatim, or clear it — via /api/db/relink. The
-    phrase itself is never edited in place (verbatim rows stay immutable)."""
+    phrase itself is never edited in place (verbatim rows stay immutable). A
+    pointer to an entry gone from its list is named as such; the editor still
+    opens empty, since there is no phrase to start from."""
     meta = LOOKUP_KINDS[kind]
     current_text = lookup_value(connection, meta["table"], meta["id"], current_id, meta["value"]) or ""
     return {
         "label": label,
-        "value": display_text(current_text),
+        "value": display_text(lookup_text(kind, current_id, current_text)),
         "relink": {
             "table": table,
             "pk": str(pk),
@@ -6459,7 +6487,8 @@ ANALYSIS_LIBRARY: list[dict[str, Any]] = [
         "id": "no_economic_activity",
         "group": "Data quality",
         "title": "Contracts with no economic activity",
-        "description": "",
+        "description": "No activity is recorded. Contracts whose activity points to an entry missing from "
+        "the activity list are not counted here; Needs review in Database lists them.",
         "chart": "none",
         "sql": "SELECT contract_id, registration_date, firm_name FROM contract\n"
         "WHERE is_deleted = 0 AND (economic_sector = 0 OR economic_sector IS NULL) ORDER BY contract_id",
@@ -7242,6 +7271,16 @@ _FIND_APPEARANCES = (
 _FIND_YEAR = "CAST(substr(c.registration_date, 1, 4) AS INTEGER)"
 # "; " between names and places, spelled so: the executor refuses any ";" (one statement only).
 _FIND_SEP = "char(59, 32)"
+# The contract's activity as the List and the download carry it (joined as ea):
+# the phrase as recorded, with the data-entry team's mark where it is set; a
+# pointer to an entry gone from the list in the words every screen uses for it;
+# "not recorded" where there is none.
+_FIND_MISSING_ACTIVITY = missing_entry_text("activity", "{id}").split("{id}")
+_FIND_ACTIVITY_COLUMN = (
+    "CASE WHEN COALESCE(c.economic_sector, 0) = 0 THEN 'not recorded' ELSE "
+    f"COALESCE(NULLIF(ea.activity, ''), '{_FIND_MISSING_ACTIVITY[0]}' || c.economic_sector || '{_FIND_MISSING_ACTIVITY[1]}') "
+    "|| CASE WHEN c.economic_sector_db = 1 THEN ' (marked as inferred)' ELSE '' END END AS activity"
+)
 
 
 class FindChoice(NamedTuple):
@@ -7667,7 +7706,7 @@ def _find_shown(kind: str, value: Any, name: str | None) -> str:
     activities and currencies as stored in quotation marks, and an id whose
     entry is gone from its list (economic_activity 1725, place 116) as such."""
     if name is None:
-        return f"entry {value}, missing from the {kind} list"
+        return missing_entry_text(kind, value)
     return f"“{name}”" if kind in ("activity", "currency") else name
 
 
@@ -7964,10 +8003,11 @@ def build_find_sql(
         split["key"] = "split_" + "_".join(str(n) for n in split["path"] + [split["number"]])
 
     # ---- the List: every row, in date order with the undated last ----
-    columns = ["c.contract_id", "c.registration_date", "c.firm_name", "pl.places"] + membership
-    labels = ["Contract", "Registration date", "Firm name", "Places of activity"] + [
+    columns = ["c.contract_id", "c.registration_date", "c.firm_name", "pl.places", _FIND_ACTIVITY_COLUMN] + membership
+    labels = ["Contract", "Registration date", "Firm name", "Places of activity", "Activity, as recorded"] + [
         f"In set {k}" for k in range(1, len(membership) + 1)]
     joins = [
+        "LEFT JOIN economic_activity ea ON ea.ec_activity_id = c.economic_sector",
         f"LEFT JOIN (SELECT contract_id, group_concat(place, {_FIND_SEP}) AS places FROM ("
         "SELECT cp.contract_id, p.place_name || CASE WHEN cp.place_db = 1 THEN ' (marked as inferred)' ELSE '' END AS place "
         "FROM contract_place cp JOIN place p ON p.place_id = cp.place_id WHERE cp.is_deleted = 0 "
@@ -8442,7 +8482,7 @@ def _find_group_names(connection: sqlite3.Connection, key: str, values: set[Any]
         sql = _FIND_LISTS[lists[key]][0]
         found = {int(r[0]): r[1] for r in connection.execute(sql.format(marks=_marks(ids)), ids)} if ids else {}
         for v in ids:
-            names[v] = found.get(v) or f"entry {v}, missing from the {lists[key]} list"
+            names[v] = found.get(v) or missing_entry_text(lists[key], v)
     for v in values:
         if v is None:
             names[v] = "no registration date" if key in _FIND_PERIOD_WIDTH else "no stake recorded" if key == "role" else "not recorded"
@@ -10330,14 +10370,21 @@ def network_appearances(
 def network_act_fields(connection: sqlite3.Connection, act_ids: list[int]) -> dict[int, dict[str, Any]]:
     """The stored fields of these acts as the circle and the firm view send them:
     date and year, the firm name as stored, places with whether any is inferred,
-    activity, currency, total, and the count of live signers."""
+    activity, currency, total, and the count of live signers. An activity or
+    currency whose entry is gone from its list is named as such; None is
+    "nothing recorded"."""
     if not act_ids:
         return {}
     stored = {
-        int(cid): (date, firm, total, activity, currency)
-        for cid, date, firm, total, activity, currency in connection.execute(
+        int(cid): (
+            date, firm, total,
+            lookup_text("economic_activity", activity_id, activity),
+            lookup_text("currency", currency_id, currency),
+        )
+        for cid, date, firm, total, activity_id, activity, currency_id, currency in connection.execute(
             f"""
-            SELECT c.contract_id, c.registration_date, c.firm_name, c.total, ea.activity, cur.currency
+            SELECT c.contract_id, c.registration_date, c.firm_name, c.total,
+                   c.economic_sector, ea.activity, c.currency_id, cur.currency
             FROM contract c
             LEFT JOIN economic_activity ea ON ea.ec_activity_id = c.economic_sector
             LEFT JOIN currency cur ON cur.currency_id = c.currency_id
@@ -11807,7 +11854,7 @@ def _history_value(connection: sqlite3.Connection, table: str, field: str | None
         if text in ("0", "0.0"):
             return None
         meta = LOOKUP_KINDS[kind]
-        return lookup_value(connection, meta["table"], meta["id"], raw, meta["value"]) or "not in the list"
+        return lookup_value(connection, meta["table"], meta["id"], raw, meta["value"]) or missing_entry_text(kind, raw)
     spec = CORRECTABLE_FIELDS.get(table, {}).get(field or "", {})
     if spec.get("input_type") == "bool":
         return "Yes" if text.strip().lower() in ("1", "true", "yes") else "No"
