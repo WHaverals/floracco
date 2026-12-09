@@ -44,8 +44,14 @@ export function tagsPath(
   return `/reference/activity?${query.toString()}`;
 }
 
-/** The words typed, out of a search as it is kept with a statement: "seta (+ sete)". */
-const typedOf = (via: string) => via.split(" (+ ")[0];
+/** What a statement made from the "linked spellings to settle" list keeps in place of search words. */
+export const VIA_LINKED = "linked spelling";
+
+/** How a statement came about, as the pages write it. */
+export const viaWords = (via: string | null) =>
+  via === null ? "picked by hand" : via === VIA_LINKED ? "listed as a linked spelling" : `search: ${via}`;
+
+const REL_WORD = { belongs: "belongs", does_not_belong: "does not belong" } as const;
 
 export function useReferenceTags(active: boolean) {
   const navigate = useNavigate();
@@ -232,7 +238,7 @@ export function TagsRail({ t }: { t: TagsState }) {
               </span>
               <span className="db-result-meta muted">
                 {fmtPhrases(tag.phrases)} · {fmtContracts(tag.contracts)}
-                {tag.needs_look > 0 ? ` · ${tag.needs_look} to look at` : ""}
+                {tag.to_look_at > 0 ? ` · ${tag.to_look_at.toLocaleString()} to look at` : ""}
               </span>
             </button>
           </li>
@@ -372,8 +378,7 @@ function StatementRow({
         <span className="db-result-meta muted">{fmtContracts(row.contracts)}</span>
       </button>
       <p className="muted ref-tag-by">
-        {row.created_by}, {fmtDay(row.created_at)}
-        {row.via ? ` · search: ${row.via}` : " · picked by hand"}
+        {row.created_by}, {fmtDay(row.created_at)} · {viaWords(row.via)}
         {row.reason ? ` · ${row.reason}` : ""}{" "}
         <button
           type="button"
@@ -494,6 +499,51 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
         </div>
       )}
 
+      {detail.to_settle.length > 0 && (
+        <div className="ref-term-block">
+          <p className="ref-block-label">Linked spellings to settle ({detail.to_settle.length})</p>
+          <p className="muted ref-note ref-words-note">
+            One spelling carries a statement for this tag and its linked spelling carries none.
+          </p>
+          <ul className="ref-tag-statements">
+            {detail.to_settle.map((group) => (
+              <li key={group.key} className="ref-tag-statement">
+                {group.phrases.map((p) => (
+                  <p key={p.id} className="ref-tag-look">
+                    <button type="button" className="link-like" onClick={() => openPhrase(p.id)}>
+                      {p.value}
+                    </button>
+                    <span className="muted ref-link-by">
+                      {fmtContracts(p.count)} ·{" "}
+                      {p.statement
+                        ? `${REL_WORD[p.statement.rel]} · ${p.statement.created_by}, ${fmtDay(p.statement.created_at)}`
+                        : "no statement"}
+                    </span>
+                    {!p.statement &&
+                      (["belongs", "does_not_belong"] as const).map((rel) => (
+                        <button
+                          key={rel}
+                          type="button"
+                          className="link-like"
+                          disabled={t.busy || !signed}
+                          title={signed ? undefined : "Type your initials first"}
+                          onClick={() =>
+                            t.act((reviewer) =>
+                              stateReferenceTagPhrases(detail.tag_id, { reviewer, rel, term_ids: [p.id], via: VIA_LINKED }),
+                            )
+                          }
+                        >
+                          {rel === "belongs" ? "Belongs" : "Does not belong"}
+                        </button>
+                      ))}
+                  </p>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="ref-term-block">
         <p className="ref-block-label">Phrases under this tag ({detail.belongs.length})</p>
         {detail.belongs.length > 0 ? (
@@ -529,9 +579,12 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
                 className="ref-tag-search"
                 disabled={retired}
                 title="Open this search in the worklist"
-                onClick={() => t.openWorklist(typedOf(s.via))}
+                onClick={() => t.openWorklist(s.typed)}
               >
-                {s.via} <span className="muted">{s.statements}</span>
+                {s.via}{" "}
+                <span className="muted">
+                  {s.statements} stated{s.undecided > 0 ? ` · ${s.undecided.toLocaleString()} undecided` : ""}
+                </span>
               </button>
             ))}
           </p>
@@ -595,7 +648,6 @@ function MarkedMatch({ text, matched }: { text: string; matched: string[] }) {
   return <>{parts}</>;
 }
 
-const REL_WORD = { belongs: "belongs", does_not_belong: "does not belong" } as const;
 const LINES_SHOWN = 150;
 
 function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTagResponse; openPhrase: (id: number) => void }) {

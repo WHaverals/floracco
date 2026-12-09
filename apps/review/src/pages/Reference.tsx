@@ -18,6 +18,7 @@ import { isToolHidden } from "../features";
 import { useLatest } from "../utils/latest";
 import { fmtContracts, fmtDay, fmtPhrases, fmtYears } from "../utils/referenceFormat";
 import { TagsPane, TagsRail, tagsPath, useReferenceTags } from "../components/ReferenceTags";
+import ReferencePhraseAbout from "../components/ReferencePhraseAbout";
 import PlaceMap from "../components/PlaceMap";
 import CopyLinkButton from "../components/CopyLinkButton";
 import type {
@@ -1783,6 +1784,17 @@ export default function Reference() {
                   `“${termValue}” does not occur in any narrative.`
                 )}
               </p>
+            )}
+
+            {kind === "activity" && termId !== null && detail && (tagsOffered || wordsOffered) && (
+              <ReferencePhraseAbout
+                termId={termId}
+                showTags={tagsOffered}
+                showWords={wordsOffered}
+                onOpenTag={(id) => navigate(tagsPath({ tag: id }))}
+                onOpenWord={(word) => navigate(wordsPath({ word }))}
+                onOpenPhrase={(id) => navigate(referencePath("activity", id, filters))}
+              />
             )}
 
             {detail?.resolution && (

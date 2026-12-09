@@ -412,6 +412,13 @@ export function loadReferenceTagWorklist(
   return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/worklist?${params.toString()}`);
 }
 
+export function loadReferenceTermAbout(
+  kind: import("./types").ReferenceKind,
+  termId: number,
+): Promise<import("./types").ReferenceTermAbout> {
+  return request(`/api/db/reference/${kind}/${termId}/about`);
+}
+
 export function loadReferenceDuplicates(
   kind: import("./types").ReferenceKind,
 ): Promise<import("./types").ReferenceDuplicatesResponse> {

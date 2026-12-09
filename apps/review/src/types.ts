@@ -349,6 +349,8 @@ export type ReferenceTagListItem = ReferenceTag & {
   contracts: number;
   does_not_belong: number;
   needs_look: number;
+  /** Phrases that wait for a person: a changed wording, a linked spelling without a statement, a phrase a kept search lists. */
+  to_look_at: number;
 };
 
 export type ReferenceTagsResponse = {
@@ -393,9 +395,29 @@ export type ReferenceTagResponse = ReferenceTag & {
   belongs: ReferenceTagStatement[];
   does_not_belong: ReferenceTagStatement[];
   needs_look: ReferenceTagStatement[];
+  /** Linked spellings of which one carries a statement for this tag and another none. */
+  to_settle: { key: string; phrases: ReferenceTagWorklistPhrase[] }[];
   phrases: number;
   contracts: number;
-  searches: { via: string; statements: number }[];
+  /** The searches kept with the standing statements; `undecided`: phrases each lists today without a statement. */
+  searches: { via: string; typed: string; statements: number; undecided: number }[];
+  linked_statements: number;
+};
+
+/* What people have stated about one phrase, for its own page. */
+export type ReferenceTermAbout = {
+  kind: ReferenceKind;
+  term_id: number;
+  value: string;
+  statements: (ReferenceTagStatement & { label: string })[];
+  to_settle: {
+    tag_id: string;
+    label: string;
+    others: { id: number; value: string; rel: "belongs" | "does_not_belong" }[];
+  }[];
+  tags: { tag_id: string; label: string }[];
+  spellings: { id: number; value: string; count: number; linked_by: string | null; linked_at: string | null }[];
+  words: { word: string; value: string; head: string | null; forms: number; notes: ReferenceWordNote[] }[];
 };
 
 export type ReferenceTagWorklistPhrase = {

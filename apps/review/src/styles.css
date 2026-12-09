@@ -3000,6 +3000,30 @@ progress {
   margin-bottom: 4px;
 }
 
+/* A phrase's own page: a tag given by hand, and the notes on its words. */
+.ref-phrase-tag,
+.ref-phrase-initials {
+  background: #fffaf3;
+  border: 1px solid #d8c7ac;
+  border-radius: 8px;
+  color: #2e2620;
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 6px 10px;
+}
+
+.ref-word-hand .ref-phrase-tag {
+  min-width: 200px;
+}
+
+.ref-word-hand .ref-phrase-initials {
+  width: 90px;
+}
+
+.ref-phrase-note {
+  margin-top: 10px;
+}
+
 /* The worklist: a search, the lines to tick, the two statements. */
 .ref-tag-searchbar {
   align-items: center;

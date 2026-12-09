@@ -3470,31 +3470,220 @@ def _signed(reviewer: str) -> str:
     return reviewer
 
 
+# A statement made from the "linked spellings" flag keeps this in place of search
+# words: it is what listed the phrase for the person, and it is not a search.
+TAG_VIA_LINKED = "linked spelling"
+
+
+def _tag_via(q: str, brought: list[str]) -> str:
+    """The search as it is kept with a statement: the words typed and, in
+    brackets, the forms of the same word that were brought along."""
+    typed = re.sub(r"\s+", " ", q).strip()
+    return f"{typed} (+ {', '.join(brought)})" if brought else typed
+
+
+def _tag_typed(via: str) -> str:
+    """The words typed, out of a search as kept with a statement."""
+    return via.split(" (+ ")[0].strip()
+
+
+class _TagWork:
+    """What the tag screens read, loaded once per request: the phrases as they
+    read now with their live contracts, the tags and their standing statements,
+    the same-as links between phrases, and the statements about words. It only
+    reads and counts; nothing here assigns anything."""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        clog = open_corrections()
+        try:
+            self.tags = corrections_db.reference_tags(clog, kind)
+            self.links = corrections_db.active_reference_tag_links(clog, kind)
+            self.same_as = [
+                ln for ln in corrections_db.active_reference_links(clog, kind) if ln["rel"] in ("same_as", "variant_of")
+            ]
+            words = kind in REFERENCE_WORD_KINDS
+            self.word_links = corrections_db.active_reference_word_links(clog, kind) if words else []
+            self.word_notes = corrections_db.active_reference_word_notes(clog, kind) if words else []
+        finally:
+            clog.close()
+        connection = open_db()
+        try:
+            self.phrases, self.contracts = _tag_phrases(connection, kind)
+        finally:
+            connection.close()
+        self.norm = {pid: _lookup_norm(text) for pid, text in self.phrases.items()}
+        self._held: dict[int, set[str]] = {}
+        # same-as groups: phrases a person linked as one wording in two spellings
+        parent: dict[int, int] = {}
+
+        def find(x: int) -> int:
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for ln in self.same_as:
+            a, b = int(ln["from_id"]), int(ln["to_id"])
+            if a in self.phrases and b in self.phrases:
+                parent[find(a)] = find(b)
+        by_root: dict[int, list[int]] = {}
+        for pid in parent:
+            by_root.setdefault(find(pid), []).append(pid)
+        self._group = {pid: members for members in by_root.values() if len(members) > 1 for pid in members}
+
+    def held(self, pid: int) -> set[str]:
+        """The word forms of a phrase."""
+        if pid not in self._held:
+            self._held[pid] = set(reference_words.words_of(self.phrases[pid]))
+        return self._held[pid]
+
+    def members(self, pid: int) -> list[int]:
+        """A phrase with its linked spellings, most contracts first."""
+        return sorted(self._group.get(pid, [pid]), key=lambda m: (-self.count(m), self.norm[m], m))
+
+    def count(self, pid: int) -> int:
+        return len(self.contracts.get(pid, ()))
+
+    def statements(self, tag_id: str) -> list[dict[str, Any]]:
+        return [_tag_statement(ln, self.phrases, self.contracts) for ln in self.links if ln["tag_id"] == tag_id]
+
+    def standing(self, tag_id: str) -> dict[int, dict[str, Any]]:
+        """Per phrase, the statement of this tag that stands: the phrase still reads as stated."""
+        return {
+            int(ln["term_id"]): ln
+            for ln in self.links
+            if ln["tag_id"] == tag_id and self.phrases.get(int(ln["term_id"])) == ln["term_text"]
+        }
+
+    def phrase_row(self, pid: int, standing: dict[int, dict[str, Any]], matched: list[str] | None = None) -> dict[str, Any]:
+        ln = standing.get(pid)
+        return {
+            "id": pid,
+            "value": self.phrases[pid],
+            "count": self.count(pid),
+            "matched": matched or [],
+            "statement": {
+                "link_id": ln["link_id"], "rel": ln["rel"], "created_by": ln["created_by"], "created_at": ln["created_at"],
+            } if ln else None,
+        }
+
+    def worklist(self, tag_id: str, q: str, unused: bool) -> dict[str, Any]:
+        """What a search lists for a tag (see the worklist route)."""
+        typed = re.sub(r"\s+", " ", q).strip()
+        needle = _lookup_norm(typed)
+        answer: dict[str, Any] = {
+            "q": typed, "unused": unused, "via": None, "brought": [], "lines": [],
+            "undecided": {"lines": 0, "phrases": 0, "contracts": 0}, "undecided_ids": [], "stated": 0,
+        }
+        if not needle:
+            return answer
+        # the other forms of the word typed, as stated by a person (one word typed only)
+        words_typed = reference_words.words_of(typed)
+        others: list[str] = []
+        if len(words_typed) == 1:
+            head = reference_words.heads(self.word_links).get(words_typed[0])
+            if head:
+                others = [f for f in reference_words.words(self.word_links).get(head, []) if f != words_typed[0]]
+        matched: dict[int, list[str]] = {}
+        for pid, text in self.norm.items():
+            hits = [typed] if needle in text else []
+            if others:
+                hits += [form for form in others if form in self.held(pid)]
+            if hits:
+                matched[pid] = hits
+        brought = [form for form in others if any(form in hits for hits in matched.values())]
+        standing = self.standing(tag_id)
+        lines, seen = [], set()
+        for pid in matched:
+            members = self.members(pid)
+            key = min(members)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows = [self.phrase_row(m, standing, matched.get(m)) for m in members]
+            if not unused and not any(r["count"] for r in rows):
+                continue
+            rels = {r["statement"]["rel"] if r["statement"] else None for r in rows}
+            lines.append({
+                "key": str(key),
+                "contracts": sum(r["count"] for r in rows),
+                "state": "undecided" if rels == {None} else rels.pop() if len(rels) == 1 else "partly",
+                "phrases": rows,
+            })
+        lines.sort(key=lambda ln: (-ln["contracts"], _lookup_norm(ln["phrases"][0]["value"]), ln["key"]))
+        open_rows = [r for ln in lines if ln["state"] in ("undecided", "partly") for r in ln["phrases"] if not r["statement"]]
+        answer.update({
+            "via": _tag_via(typed, brought),
+            "brought": brought,
+            "lines": lines,
+            "undecided": {
+                "lines": sum(1 for ln in lines if ln["state"] in ("undecided", "partly")),
+                "phrases": len(open_rows),
+                "contracts": sum(r["count"] for r in open_rows),
+            },
+            "undecided_ids": [r["id"] for r in open_rows],
+            "stated": sum(1 for ln in lines for r in ln["phrases"] if r["statement"]),
+        })
+        return answer
+
+    def to_settle(self, tag_id: str) -> list[dict[str, Any]]:
+        """Linked spellings that differ under this tag: one carries a standing
+        statement and another carries none. A person settles it; a link joins
+        nothing by itself (decision 5)."""
+        standing = self.standing(tag_id)
+        out, seen = [], set()
+        for pid in standing:
+            members = self.members(pid)
+            key = min(members)
+            if len(members) < 2 or key in seen:
+                continue
+            seen.add(key)
+            if all(m in standing for m in members):
+                continue
+            out.append({"key": str(key), "phrases": [self.phrase_row(m, standing) for m in members]})
+        out.sort(key=lambda g: (-sum(r["count"] for r in g["phrases"]), g["key"]))
+        return out
+
+    def searches(self, tag_id: str) -> list[dict[str, Any]]:
+        """The searches kept with this tag's standing statements, and how many
+        phrases each lists today that carry no statement (decision 6: a phrase
+        entered later shows up here; it is never added by the system)."""
+        kept = Counter(
+            ln["via"] for ln in self.standing(tag_id).values() if ln["via"] and ln["via"] != TAG_VIA_LINKED
+        )
+        out = []
+        for via, n in sorted(kept.items(), key=lambda kv: (-kv[1], kv[0])):
+            listed = self.worklist(tag_id, _tag_typed(via), False)
+            out.append({"via": via, "typed": _tag_typed(via), "statements": n,
+                        "undecided": listed["undecided"]["phrases"], "undecided_ids": listed["undecided_ids"]})
+        return out
+
+    def attention(self, tag_id: str) -> set[int]:
+        """The phrases of a tag that wait for a person: a statement whose phrase
+        reads differently now, a linked spelling without a statement, a phrase a
+        kept search lists that carries none."""
+        waiting = {r["term_id"] for r in self.statements(tag_id) if r["needs_look"]}
+        waiting.update(r["id"] for g in self.to_settle(tag_id) for r in g["phrases"] if not r["statement"])
+        waiting.update(pid for s in self.searches(tag_id) for pid in s["undecided_ids"])
+        return waiting
+
+
 @app.get("/api/db/reference/{kind}/tags")
 def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
     """The tags of a vocabulary, each with its definition and its numbers:
     phrases stated to belong, the live contracts of those phrases, phrases stated
-    not to belong, and statements that need a look. ``coverage`` says how many
-    contracts with a phrase have at least one tag; it is not a sum over tags."""
+    not to belong, and how many phrases wait for a person (``to_look_at``).
+    ``coverage`` says how many contracts with a phrase have at least one tag; it
+    is not a sum over tags."""
     _tag_kind(kind)
-    clog = open_corrections()
-    try:
-        tags = corrections_db.reference_tags(clog, kind)
-        links = corrections_db.active_reference_tag_links(clog, kind)
-    finally:
-        clog.close()
-    connection = open_db()
-    try:
-        phrases, contracts = _tag_phrases(connection, kind)
-    finally:
-        connection.close()
-    by_tag: dict[str, list[dict[str, Any]]] = {}
-    for ln in links:
-        by_tag.setdefault(ln["tag_id"], []).append(_tag_statement(ln, phrases, contracts))
+    work = _TagWork(kind)
+    contracts = work.contracts
     listed, tagged_phrases = [], set()
     tags_per_phrase: Counter[int] = Counter()
-    for tag in tags:
-        rows = by_tag.get(tag["tag_id"], [])
+    for tag in work.tags:
+        rows = work.statements(tag["tag_id"])
         belongs = [r["term_id"] for r in rows if r["rel"] == "belongs" and not r["needs_look"]]
         if tag["status"] == "active":
             tagged_phrases.update(belongs)
@@ -3507,6 +3696,7 @@ def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
             "contracts": len(set().union(*(contracts.get(t, set()) for t in belongs))),
             "does_not_belong": sum(1 for r in rows if r["rel"] == "does_not_belong" and not r["needs_look"]),
             "needs_look": sum(1 for r in rows if r["needs_look"]),
+            "to_look_at": len(work.attention(tag["tag_id"])) if tag["status"] == "active" else 0,
         })
     listed.sort(key=lambda t: (t["status"] != "active", _lookup_norm(t["label"]), t["tag_id"]))
     with_phrase = set().union(*contracts.values()) if contracts else set()
@@ -3514,7 +3704,7 @@ def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
     return {
         "kind": kind,
         "tags": listed,
-        "retired_total": sum(1 for t in tags if t["status"] == "retired"),
+        "retired_total": sum(1 for t in work.tags if t["status"] == "retired"),
         "coverage": {
             "phrases_in_use": len(contracts),
             "phrases_tagged": sum(1 for t in tagged_phrases if t in contracts),
@@ -3563,41 +3753,37 @@ def _tag_or_404(clog: sqlite3.Connection, tag_id: str) -> dict[str, Any]:
 @app.get("/api/db/reference/tag/{tag_id}")
 def db_reference_tag(tag_id: str) -> dict[str, Any]:
     """One tag: its definition, the history of its wording, and every standing
-    statement with who made it, when, and through which search. Statements whose
-    phrase no longer reads as it did are listed apart and counted nowhere."""
+    statement with who made it, when, and through which search. Three lists wait
+    for a person and are counted nowhere: statements whose phrase reads
+    differently now (``needs_look``), linked spellings where one carries a
+    statement and another none (``to_settle``), and, per kept search, the
+    phrases it lists today without a statement (``searches[].undecided``)."""
     clog = open_corrections()
     try:
         tag = _tag_or_404(clog, tag_id)
         events = corrections_db.reference_tag_events(clog, tag_id)
-        links = [ln for ln in corrections_db.active_reference_tag_links(clog, tag["kind"]) if ln["tag_id"] == tag_id]
     finally:
         clog.close()
-    connection = open_db()
-    try:
-        phrases, contracts = _tag_phrases(connection, tag["kind"])
-    finally:
-        connection.close()
-    rows = [_tag_statement(ln, phrases, contracts) for ln in links]
+    work = _TagWork(tag["kind"])
+    rows = work.statements(tag_id)
     order = lambda r: (-r["contracts"], _lookup_norm(r["text"]), r["term_id"])  # noqa: E731
     belongs = sorted((r for r in rows if r["rel"] == "belongs" and not r["needs_look"]), key=order)
-    searches = Counter(r["via"] for r in rows if r["via"])
+    active = tag["status"] == "active"
     return {
         **_tag_public(tag),
         "history": [{k: e[k] for k in ("event", "label", "definition", "by", "at")} for e in events],
         "belongs": belongs,
         "does_not_belong": sorted((r for r in rows if r["rel"] == "does_not_belong" and not r["needs_look"]), key=order),
         "needs_look": sorted((r for r in rows if r["needs_look"]), key=order),
+        "to_settle": work.to_settle(tag_id) if active else [],
         "phrases": len(belongs),
-        "contracts": len(set().union(*(contracts.get(r["term_id"], set()) for r in belongs))),
-        "searches": [{"via": via, "statements": n} for via, n in sorted(searches.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "contracts": len(set().union(*(work.contracts.get(r["term_id"], set()) for r in belongs))),
+        "searches": [
+            {k: s[k] for k in ("via", "typed", "statements", "undecided")}
+            for s in (work.searches(tag_id) if active else [])
+        ],
+        "linked_statements": sum(1 for r in rows if r["via"] == TAG_VIA_LINKED and not r["needs_look"]),
     }
-
-
-def _tag_via(q: str, brought: list[str]) -> str:
-    """The search as it is kept with a statement: the words typed and, in
-    brackets, the forms of the same word that were brought along."""
-    typed = re.sub(r"\s+", " ", q).strip()
-    return f"{typed} (+ {', '.join(brought)})" if brought else typed
 
 
 @app.get("/api/db/reference/tag/{tag_id}/worklist")
@@ -3617,110 +3803,11 @@ def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False) ->
     clog = open_corrections()
     try:
         tag = _tag_or_404(clog, tag_id)
-        kind = tag["kind"]
-        standing = {
-            int(ln["term_id"]): ln
-            for ln in corrections_db.active_reference_tag_links(clog, kind) if ln["tag_id"] == tag_id
-        }
-        same_as = [
-            (int(ln["from_id"]), int(ln["to_id"]))
-            for ln in corrections_db.active_reference_links(clog, kind) if ln["rel"] in ("same_as", "variant_of")
-        ]
-        word_links = corrections_db.active_reference_word_links(clog, kind) if kind in REFERENCE_WORD_KINDS else []
     finally:
         clog.close()
-    typed = re.sub(r"\s+", " ", q).strip()
-    needle = _lookup_norm(typed)
-    answer: dict[str, Any] = {
-        "tag_id": tag_id, "label": tag["label"], "status": tag["status"], "q": typed, "unused": unused,
-        "via": None, "brought": [], "lines": [], "undecided": {"lines": 0, "phrases": 0, "contracts": 0}, "stated": 0,
-    }
-    if not needle:
-        return answer
-    connection = open_db()
-    try:
-        phrases, contracts = _tag_phrases(connection, kind)
-    finally:
-        connection.close()
-
-    # the other forms of the word typed, as stated by a person (one word typed only)
-    words_typed = reference_words.words_of(typed)
-    others: list[str] = []
-    if len(words_typed) == 1:
-        head = reference_words.heads(word_links).get(words_typed[0])
-        others = [f for f in reference_words.words(word_links).get(head, []) if f != words_typed[0]] if head else []
-
-    matched: dict[int, list[str]] = {}
-    for pid, text in phrases.items():
-        hits = [typed] if needle in _lookup_norm(text) else []
-        if others:
-            held = set(reference_words.words_of(text))
-            hits += [form for form in others if form in held]
-        if hits:
-            matched[pid] = hits
-    brought = [form for form in others if any(form in hits for hits in matched.values())]
-
-    # same-as groups: phrases a person linked as one wording in two spellings
-    parent: dict[int, int] = {}
-
-    def find(x: int) -> int:
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for a, b in same_as:
-        if a in phrases and b in phrases:
-            parent[find(a)] = find(b)
-    groups: dict[int, list[int]] = {}
-    for pid in parent:
-        groups.setdefault(find(pid), []).append(pid)
-
-    def phrase_row(pid: int) -> dict[str, Any]:
-        ln = standing.get(pid)
-        stands = ln is not None and ln["term_text"] == phrases[pid]
-        return {
-            "id": pid,
-            "value": phrases[pid],
-            "count": len(contracts.get(pid, ())),
-            "matched": matched.get(pid, []),
-            "statement": {
-                "link_id": ln["link_id"], "rel": ln["rel"], "created_by": ln["created_by"], "created_at": ln["created_at"],
-            } if ln is not None and stands else None,
-        }
-
-    lines, seen = [], set()
-    for pid in matched:
-        root = find(pid) if pid in parent else pid
-        if root in seen:
-            continue
-        seen.add(root)
-        members = [phrase_row(m) for m in groups.get(root, [pid])]
-        if not unused and not any(m["count"] for m in members):
-            continue
-        members.sort(key=lambda m: (-m["count"], _lookup_norm(m["value"]), m["id"]))
-        rels = {m["statement"]["rel"] if m["statement"] else None for m in members}
-        lines.append({
-            "key": str(min(m["id"] for m in members)),
-            "contracts": sum(m["count"] for m in members),
-            "state": "undecided" if rels == {None} else rels.pop() if len(rels) == 1 else "partly",
-            "phrases": members,
-        })
-    lines.sort(key=lambda ln: (-ln["contracts"], _lookup_norm(ln["phrases"][0]["value"]), ln["key"]))
-    open_lines = [ln for ln in lines if ln["state"] in ("undecided", "partly")]
-    answer.update({
-        "via": _tag_via(typed, brought),
-        "brought": brought,
-        "lines": lines,
-        "undecided": {
-            "lines": len(open_lines),
-            "phrases": sum(1 for ln in open_lines for m in ln["phrases"] if not m["statement"]),
-            "contracts": sum(m["count"] for ln in open_lines for m in ln["phrases"] if not m["statement"]),
-        },
-        "stated": sum(1 for ln in lines for m in ln["phrases"] if m["statement"]),
-    })
-    return answer
+    listed = _TagWork(tag["kind"]).worklist(tag_id, q, unused)
+    listed.pop("undecided_ids")
+    return {"tag_id": tag_id, "label": tag["label"], "status": tag["status"], **listed}
 
 
 @app.post("/api/db/reference/tag/{tag_id}/wording")
@@ -3849,27 +3936,72 @@ def db_reference_tag_link_revoke(link_id: str, action: WordSigner) -> dict[str, 
         clog.close()
 
 
-@app.get("/api/db/reference/{kind}/{term_id}/tags")
-def db_reference_term_tags(kind: str, term_id: int) -> dict[str, Any]:
-    """The standing statements about one phrase, under the tags in use."""
+@app.get("/api/db/reference/{kind}/{term_id}/about")
+def db_reference_term_about(kind: str, term_id: int) -> dict[str, Any]:
+    """What people have stated about one phrase, for its own page: its standing
+    statements under the tags in use; its linked spellings, with who linked
+    them; the tags under which a linked spelling carries a statement and this
+    phrase none (``to_settle``); and its words, each with the word it has been
+    stated to be a form of and the notes written on that word."""
     _tag_kind(kind)
-    clog = open_corrections()
-    try:
-        tags = {t["tag_id"]: t for t in corrections_db.reference_tags(clog, kind) if t["status"] == "active"}
-        links = [
-            ln for ln in corrections_db.active_reference_tag_links(clog, kind)
-            if int(ln["term_id"]) == term_id and ln["tag_id"] in tags
-        ]
-    finally:
-        clog.close()
-    connection = open_db()
-    try:
-        phrases, contracts = _tag_phrases(connection, kind)
-    finally:
-        connection.close()
-    rows = [{**_tag_statement(ln, phrases, contracts), "label": tags[ln["tag_id"]]["label"]} for ln in links]
-    rows.sort(key=lambda r: (_lookup_norm(r["label"]), r["link_id"]))
-    return {"kind": kind, "term_id": term_id, "value": phrases.get(term_id), "statements": rows}
+    work = _TagWork(kind)
+    if term_id not in work.phrases:
+        raise HTTPException(status_code=404, detail="This term is not in the list.")
+    tags = {t["tag_id"]: t for t in work.tags if t["status"] == "active"}
+    statements = [
+        {**_tag_statement(ln, work.phrases, work.contracts), "label": tags[ln["tag_id"]]["label"]}
+        for ln in work.links if int(ln["term_id"]) == term_id and ln["tag_id"] in tags
+    ]
+    statements.sort(key=lambda r: (_lookup_norm(r["label"]), r["link_id"]))
+    others = [m for m in work.members(term_id) if m != term_id]
+
+    def linked(member: int) -> dict[str, Any]:
+        ln = next(
+            (x for x in work.same_as if member in (int(x["from_id"]), int(x["to_id"]))), None
+        )
+        return {
+            "id": member, "value": work.phrases[member], "count": work.count(member),
+            "linked_by": ln["created_by"] if ln else None, "linked_at": ln["created_at"] if ln else None,
+        }
+
+    to_settle = []
+    for tag_id, tag in sorted(tags.items(), key=lambda kv: _lookup_norm(kv[1]["label"])):
+        standing = work.standing(tag_id)
+        if term_id in standing:
+            continue
+        stated = [m for m in others if m in standing]
+        if stated:
+            to_settle.append({
+                "tag_id": tag_id, "label": tag["label"],
+                "others": [{"id": m, "value": work.phrases[m], "rel": standing[m]["rel"]} for m in stated],
+            })
+    head_of = reference_words.heads(work.word_links)
+    stated_words = reference_words.words(work.word_links)
+    words, seen = [], set()
+    for written in reference_words.written_words(work.phrases[term_id]):
+        form = reference_words.word_key(written)
+        if form in seen or reference_words.is_connecting(form):
+            continue
+        seen.add(form)
+        head = head_of.get(form)
+        forms = stated_words.get(head, [form]) if head else [form]
+        words.append({
+            "word": form, "value": written, "head": head, "forms": len(forms),
+            "notes": [
+                {k: n[k] for k in ("note_id", "form", "meaning", "reference", "created_by", "created_at")}
+                for n in work.word_notes if n["form"] in forms
+            ],
+        })
+    return {
+        "kind": kind,
+        "term_id": term_id,
+        "value": work.phrases[term_id],
+        "statements": statements,
+        "to_settle": to_settle,
+        "tags": sorted(({"tag_id": t["tag_id"], "label": t["label"]} for t in tags.values()), key=lambda t: _lookup_norm(t["label"])),
+        "spellings": [linked(m) for m in others],
+        "words": words,
+    }
 
 
 # ---- Reference: duplicate finder + interpretive links (human curation) ----
