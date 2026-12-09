@@ -14,12 +14,13 @@
  *
  * A key can also name one view inside a tool: "reference-words" and
  * "reference-tags" are the Words and the Tags view of Reference's economic
- * activities (the tab is left out and its address shows the list of phrases
- * instead).
+ * activities, with their blocks on a phrase's page. Both are shown since
+ * 2026-12-09 (WH); putting a key back in the list hides its view again (the
+ * tab is left out and its address shows the list of phrases instead).
  */
 export const HIDDEN_TOOLS: ReadonlySet<string> = import.meta.env.DEV
   ? new Set<string>()
-  : new Set<string>(["reconcile", "reference-words", "reference-tags"]);
+  : new Set<string>(["reconcile"]);
 
 export function isToolHidden(key: string): boolean {
   return HIDDEN_TOOLS.has(key);
