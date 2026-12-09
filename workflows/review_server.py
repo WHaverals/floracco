@@ -8362,6 +8362,24 @@ FIND_CONTRACT_CONDITIONS: dict[str, dict[str, Any]] = {
         "sql": "COALESCE(c.economic_sector, 0) IN ({marks})",
         "none_value": 0,
     },
+    # Tags are given to whole phrases by people (Reference, Tags; decisions 1-8 of
+    # docs/reference/activity_tags_design.md). A condition reads the phrases that
+    # stand under the tags today; the phrases themselves are never grouped. Both
+    # kinds are offered only once a tag exists (find_registry).
+    "tag": {
+        "menu": "whose activity is tagged …",
+        "label": "whose activity is tagged",
+        "label_not": "whose activity is not tagged",
+        "values": "tag",
+        "noun": "tag",
+        "pick": "Choose a tag.",
+    },
+    "tagged": {
+        "menu": "with a tagged activity",
+        "choices": {
+            "any": FindChoice("with a tagged activity", "{tagged}", "with no tagged activity"),
+        },
+    },
     "currency": {
         "menu": "whose currency is …",
         "label": "whose currency is",
@@ -8544,12 +8562,19 @@ def _find_kind_words(kind: str, entry: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+FIND_TAG_KINDS = ("tag", "tagged")  # conditions that read the tags; offered once a tag exists
+_FIND_TAG_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def find_registry() -> dict[str, Any]:
     """The condition kinds and their readings, for the page's menus and chips."""
+    tags = bool(_find_tag_rows()[0])
     return {
         "unit": FIND_UNIT,
         "rule": FIND_RULE,
-        "contract_conditions": [_find_kind_words(k, v) for k, v in FIND_CONTRACT_CONDITIONS.items()],
+        "contract_conditions": [
+            _find_kind_words(k, v) for k, v in FIND_CONTRACT_CONDITIONS.items() if tags or k not in FIND_TAG_KINDS
+        ],
         "quantifiers": [{"key": k, "reading": first, "later": later} for k, (first, later) in FIND_QUANTIFIERS.items()],
         "same_or_another": _FIND_SAME_OR_ANOTHER,
         "placements": FIND_PLACEMENTS,
@@ -8595,6 +8620,11 @@ def _find_values(entry: dict[str, Any], values_in: Any) -> list[Any]:
             text = value.strip() if isinstance(value, str) else str(value) if isinstance(value, int) and not isinstance(value, bool) else ""
             if not _FIND_REGISTER.fullmatch(text):
                 raise HTTPException(status_code=400, detail="Enter a register as it is written, such as 10831.")
+            values[text] = text
+        elif kind == "tag":
+            text = value.strip() if isinstance(value, str) else ""
+            if not _FIND_TAG_ID.fullmatch(text):
+                raise HTTPException(status_code=400, detail="Choose a tag from the list.")
             values[text] = text
         else:
             text = value.strip() if isinstance(value, str) else ""
@@ -8734,6 +8764,9 @@ def _find_compile(entry: dict[str, Any], condition: dict[str, Any], names: dict[
     if "choices" in entry:
         choice = entry["choices"][condition["choice"]]
         sql, params, reading = choice.sql, [], choice.reading_not if negated else choice.reading
+        if sql == "{tagged}":
+            # the phrases that stand under any tag today
+            sql = _find_tag_sql(names.get("tags", {}).get("tagged", []))
     else:
         kind = entry["values"]
         values = condition["values"]
@@ -8741,6 +8774,15 @@ def _find_compile(entry: dict[str, Any], condition: dict[str, Any], names: dict[
         if kind == "word":
             sql, params = _find_word_sql(known, names.get("words", {}))
             shown = [f"“{word}”" for word in known]
+        elif kind == "tag":
+            tags = names.get("tags", {})
+            for v in known:
+                if v in tags.get("retired", {}):
+                    raise HTTPException(status_code=400, detail=f"The tag “{tags['retired'][v]}” is retired.")
+                if v not in tags.get("labels", {}):
+                    raise HTTPException(status_code=400, detail="This tag does not exist.")
+            shown = [f"“{tags['labels'][v]}”" for v in known]
+            sql, params = _find_tag_sql(sorted({pid for v in known for pid in tags["phrases"].get(v, [])})), []
         else:
             lookup = names.get(kind, {})
             missing = [v for v in known if v not in lookup]
@@ -8761,6 +8803,68 @@ def _find_compile(entry: dict[str, Any], condition: dict[str, Any], names: dict[
             shown.append(entry["none"])
         reading = f"{entry['label_not'] if negated else entry['label']} {_join_or(shown)}"
     return (f"NOT ({sql})" if negated else sql), params, reading
+
+
+def _find_tag_sql(phrase_ids: list[int]) -> str:
+    """The contract's phrase is one of these. The numbers come from the tag
+    statements in the log, never from the browser, and are written as integers."""
+    if not phrase_ids:
+        return "0"
+    return f"COALESCE(c.economic_sector, 0) IN ({', '.join(str(int(pid)) for pid in phrase_ids)})"
+
+
+def _find_tag_rows() -> tuple[list[tuple[str, str, str]], list[tuple[str, int, str]]]:
+    """The tags of the economic activities and the statements "belongs" that
+    stand under the tags in use, read from the log (opened read-only, as
+    find_edits opens it). Nothing when the log or its tag tables are not there."""
+    path = _find_corrections_path()
+    if not path.exists():
+        return [], []
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        tags = connection.execute("SELECT tag_id, label, status FROM reference_tag WHERE kind = 'activity'").fetchall()
+        links = connection.execute(
+            "SELECT l.tag_id, l.term_id, l.term_text FROM reference_tag_link l "
+            "JOIN reference_tag t ON t.tag_id = l.tag_id AND t.kind = 'activity' AND t.status = 'active' "
+            "WHERE l.status = 'active' AND l.rel = 'belongs'"
+        ).fetchall()
+    except sqlite3.Error:
+        return [], []
+    finally:
+        connection.close()
+    return [(str(t), str(label), str(status)) for t, label, status in tags], [(str(t), int(term), str(text)) for t, term, text in links]
+
+
+def find_tags(connection: sqlite3.Connection) -> dict[str, Any]:
+    """The tags as Find reads them: the names of the tags in use (``labels``)
+    and of the retired ones; per tag the phrases standing under it (``phrases``:
+    stated to belong, and still reading as when it was stated); per phrase its
+    tags, A to Z (``of_phrase``); and every tagged phrase (``tagged``)."""
+    tags, links = _find_tag_rows()
+    labels = {t: label for t, label, status in tags if status == "active"}
+    out: dict[str, Any] = {
+        "labels": labels, "retired": {t: label for t, label, status in tags if status != "active"},
+        "phrases": {}, "of_phrase": {}, "tagged": [],
+    }
+    if not links:
+        return out
+    ids = sorted({term for _t, term, _x in links})
+    now = {
+        int(r[0]): r[1]
+        for r in connection.execute(
+            f"SELECT ec_activity_id, activity FROM economic_activity WHERE ec_activity_id IN ({', '.join(str(i) for i in ids)})"
+        )
+    }
+    for tag_id, term, text in links:
+        if tag_id in labels and now.get(term) == text:
+            out["phrases"].setdefault(tag_id, set()).add(term)
+            out["of_phrase"].setdefault(term, set()).add(tag_id)
+    out["phrases"] = {t: sorted(terms) for t, terms in out["phrases"].items()}
+    out["of_phrase"] = {
+        term: sorted(held, key=lambda t: (_lookup_norm(labels[t]), t)) for term, held in out["of_phrase"].items()
+    }
+    out["tagged"] = sorted(out["of_phrase"])
+    return out
 
 
 def _find_member(where_sql: str) -> str:
@@ -8876,6 +8980,9 @@ def build_find_sql(
         if not condition["not"] and ids and condition["kind"] in ("place", "activity"):
             marks.append({"kind": condition["kind"], "ids": ids, "path": [], "scope": None, "within": [],
                           "names": [_find_shown(condition["kind"], v, names[condition["kind"]][v]) for v in ids]})
+        if not condition["not"] and condition["kind"] in FIND_TAG_KINDS:
+            # a tag is read through the activity, so the mark "inferred" on the activity is said
+            marks.append({"kind": "activity", "ids": [], "path": [], "scope": None, "within": [], "names": []})
 
     person_only = f" AND i.person_id NOT IN ({_marks(non_people)})" if non_people else ""
     seen_any = False
@@ -9001,11 +9108,29 @@ def build_find_sql(
         split["key"] = "split_" + "_".join(str(n) for n in split["path"] + [split["number"]])
 
     # ---- the List: every row, in date order with the undated last ----
-    columns = ["c.contract_id", "c.registration_date", "c.firm_name", "pl.places", _FIND_ACTIVITY_COLUMN] + membership
-    labels = ["Contract", "Registration date", "Firm name", "Places of activity", "Activity, as recorded"] + [
-        f"In set {k}" for k in range(1, len(membership) + 1)]
-    joins = [
-        "LEFT JOIN economic_activity ea ON ea.ec_activity_id = c.economic_sector",
+    columns = ["c.contract_id", "c.registration_date", "c.firm_name", "pl.places", _FIND_ACTIVITY_COLUMN]
+    labels = ["Contract", "Registration date", "Firm name", "Places of activity", "Activity, as recorded"]
+    joins = ["LEFT JOIN economic_activity ea ON ea.ec_activity_id = c.economic_sector"]
+    # Once a tag exists, the tags of the contract's phrase stand beside the phrase
+    # (decision 7: a tag never travels without the phrase it was given to).
+    tags = names.get("tags") or {}
+    tag_params: list[Any] = []
+    if tags.get("labels"):
+        combos: dict[tuple[str, ...], int] = {}
+        pairs = [(term, combos.setdefault(tuple(held), len(combos) + 1)) for term, held in sorted(tags["of_phrase"].items())]
+        if pairs:
+            columns.append(f"CASE tg.combo {' '.join(f'WHEN {n} THEN ?' for n in combos.values())} END AS tags")
+            tag_params = ["; ".join(tags["labels"][t] for t in held) for held in combos]
+            joins.append(
+                "LEFT JOIN (SELECT column1 AS term_id, column2 AS combo FROM (VALUES "
+                + ", ".join(f"({term}, {n})" for term, n in pairs) + ")) tg ON tg.term_id = c.economic_sector"
+            )
+        else:
+            columns.append("NULL AS tags")
+        labels.append("Tags of the activity")
+    columns += membership
+    labels += [f"In set {k}" for k in range(1, len(membership) + 1)]
+    joins += [
         f"LEFT JOIN (SELECT contract_id, group_concat(place, {_FIND_SEP}) AS places FROM ("
         "SELECT cp.contract_id, p.place_name || CASE WHEN cp.place_db = 1 THEN ' (marked as inferred)' ELSE '' END AS place "
         "FROM contract_place cp JOIN place p ON p.place_id = cp.place_id WHERE cp.is_deleted = 0 "
@@ -9145,7 +9270,8 @@ def build_find_sql(
         "spec": spec,
         "sentence": sentence,
         "list_sql": list_sql,
-        "list_params": list_select_params + join_params + where_params,
+        "list_params": tag_params + list_select_params + join_params + where_params,
+        "tags": tags,
         "labels": labels,
         "counts_sql": counts_sql,
         "counts_params": select_params + where_params,
@@ -9215,7 +9341,9 @@ def find_lookups(connection: sqlite3.Connection, normals: list[dict[str, Any]], 
     stored spellings each word matches among live partners, and the non-person
     rows when "no", "every" or an "at least one … not" line is asked, or when
     ``people`` asks for them (See their partners counts them apart)."""
-    wanted: dict[str, set[Any]] = {"place": set(), "activity": set(), "currency": set(), "register": set(), "word": set()}
+    wanted: dict[str, set[Any]] = {
+        "place": set(), "activity": set(), "currency": set(), "register": set(), "word": set(), "tag": set(),
+    }
     needs_people = people
     for spec in normals:
         for registry, condition, quantifier in _find_flat(spec):
@@ -9262,6 +9390,9 @@ def find_lookups(connection: sqlite3.Connection, normals: list[dict[str, Any]], 
             }
     lookups["words"] = words
     lookups["non_people"] = non_person_ids(connection) if needs_people else []
+    # the tags as they stand today, and the name of each tag a question uses
+    lookups["tags"] = find_tags(connection)
+    lookups["tag"] = {t: lookups["tags"]["labels"].get(t) or lookups["tags"]["retired"].get(t) for t in wanted["tag"]}
     return lookups
 
 
@@ -9315,12 +9446,19 @@ def find_value_page(
     the next ones come up."""
     skipped = {str(v) for v in skip}
     entry = FIND_CONTRACT_CONDITIONS.get(kind) or FIND_PARTNER_CONDITIONS.get(kind)
-    if kind not in _FIND_VALUE_SQL or entry is None:
+    if (kind not in _FIND_VALUE_SQL and kind != "tag") or entry is None:
         raise HTTPException(status_code=400, detail=f"There is no list of values for '{kind}'.")
     values_kind = entry["values"]
     none_count = 0
     rows = []
-    for value, name, contracts, inferred in connection.execute(_FIND_VALUE_SQL[kind]):
+    if kind == "tag":
+        # each tag in use, with the live contracts whose phrase stands under it
+        tags = find_tags(connection)
+        per_phrase = {int(v): (int(n), int(marked or 0)) for v, _name, n, marked in connection.execute(_FIND_VALUE_SQL["activity"])}
+        for tag_id, label in tags["labels"].items():
+            held = [per_phrase.get(pid, (0, 0)) for pid in tags["phrases"].get(tag_id, [])]
+            rows.append((tag_id, label, sum(n for n, _m in held), sum(m for _n, m in held)))
+    for value, name, contracts, inferred in connection.execute(_FIND_VALUE_SQL[kind]) if kind != "tag" else ():
         if "none_value" in entry and value == entry["none_value"]:
             none_count = int(contracts)
             continue
@@ -9360,6 +9498,8 @@ FIND_GROUPINGS: dict[str, dict[str, Any]] = {
     "half": {"label": "half-century of registration"},
     "place": {"label": "place of activity"},
     "activity": {"label": "activity, as recorded"},
+    # the tags people gave to the phrase; offered once a tag exists
+    "tag": {"label": "tag of the activity"},
     "currency": {"label": "currency, as recorded"},
     "register": {"label": "register"},
     "provenance": {"label": "how the matching partner is marked Jewish"},
@@ -9370,6 +9510,7 @@ FIND_TOP_COLUMNS = 8  # its columns
 FIND_SERIES = 4  # series on one chart: the categorical palette's safe count
 FIND_MAX_BESIDE = 3  # questions set beside this one
 _FIND_PERIOD_WIDTH = {"decade": 10, "half": 50}
+_FIND_PERIOD_WORDS = {"decade": "decade", "half": "half-century"}
 _FIND_GROUP_EXPR = {
     "activity": ("COALESCE(c.economic_sector, 0)", 0),
     "currency": ("COALESCE(c.currency_id, 0)", 0),
@@ -9411,6 +9552,8 @@ def find_groupings(query: dict[str, Any]) -> list[dict[str, str]]:
     for key, entry in FIND_GROUPINGS.items():
         if (key == "provenance" and not _find_provenance(query)) or (key == "role" and not _find_role_line(query)):
             continue
+        if key == "tag" and not (query.get("tags") or {}).get("labels"):
+            continue
         out.append({"key": key, "label": entry["label"]})
     return out
 
@@ -9447,6 +9590,26 @@ def _find_group_rows(connection: sqlite3.Connection, query: dict[str, Any], key:
             f"SELECT cp.contract_id, cp.place_id FROM contract_place cp WHERE cp.is_deleted = 0 AND cp.contract_id IN ({members})",
             params,
         )
+    elif key == "tag":
+        # each tag of the contract's phrase; a phrase with no tag (None), no
+        # activity recorded and an entry missing from the list are rows of their own
+        of_phrase = query["tags"]["of_phrase"]
+        rows = []
+        for cid, sector, written in _find_exec(
+            connection,
+            "SELECT c.contract_id, COALESCE(c.economic_sector, 0), TRIM(COALESCE(ea.activity, '')) <> '' FROM contract c "
+            f"LEFT JOIN economic_activity ea ON ea.ec_activity_id = c.economic_sector WHERE {where}",
+            params,
+        ):
+            held = of_phrase.get(int(sector), [])
+            if held:
+                rows += [(cid, tag_id) for tag_id in held]
+            elif not sector:
+                rows.append((cid, _FIND_TAG_NO_ACTIVITY))
+            elif not written:
+                rows.append((cid, f"{_FIND_TAG_MISSING}{int(sector)}"))
+            else:
+                rows.append((cid, None))
     elif key == "provenance":
         split = _find_provenance(query)
         rows = _find_exec(
@@ -9472,8 +9635,29 @@ def _find_group_rows(connection: sqlite3.Connection, query: dict[str, Any], key:
     return ids, values
 
 
-def _find_group_names(connection: sqlite3.Connection, key: str, values: set[Any]) -> dict[Any, str]:
+# Rows of their own under "tag of the activity", beside "no tag": written so they
+# can never be taken for a tag's number.
+_FIND_TAG_NO_ACTIVITY = "~not-recorded"
+_FIND_TAG_MISSING = "~missing-"
+
+
+def _find_aside(value: Any) -> bool:
+    """A value that is no value of the grouping: listed after the values, never ranked among them."""
+    return isinstance(value, str) and value.startswith("~")
+
+
+def _find_group_names(connection: sqlite3.Connection, key: str, values: set[Any], query: dict[str, Any] | None = None) -> dict[Any, str]:
     names: dict[Any, str] = {}
+    if key == "tag":
+        labels = ((query or {}).get("tags") or {}).get("labels", {})
+        for v in values:
+            names[v] = (
+                "no tag" if v is None
+                else "no activity recorded" if v == _FIND_TAG_NO_ACTIVITY
+                else missing_entry_text("activity", v[len(_FIND_TAG_MISSING):]) if _find_aside(v)
+                else labels.get(v, "a tag no longer in use")
+            )
+        return names
     lists = {"place": "place", "activity": "activity", "currency": "currency"}
     if key in lists:
         ids = sorted(v for v in values if v is not None)
@@ -9506,7 +9690,9 @@ def _find_cut(key: str, groups: dict[Any, set[int]], names: dict[Any, str], top:
     recorded" last), and the values gathered into "all others"."""
     if key in _FIND_PERIOD_WIDTH:
         return sorted(v for v in groups if v is not None) + ([None] if None in groups else []), []
-    ranked = sorted((v for v in groups if v is not None), key=lambda v: (-len(groups[v]), _lookup_norm(names[v])))
+    ranked = sorted(
+        (v for v in groups if v is not None and not _find_aside(v)), key=lambda v: (-len(groups[v]), _lookup_norm(names[v]))
+    )
     if len(ranked) > top + 1:
         ranked, rest = ranked[:top], ranked[top:]
     else:
@@ -9518,8 +9704,28 @@ def _find_several(key: str, values: dict[int, set[Any]]) -> str | None:
     n = sum(1 for held in values.values() if len(held) > 1)
     if not n:
         return None
-    what = {"place": "name more than one place", "role": "have matching partners in more than one role, or with no stake"}
+    what = {"place": "name more than one place", "role": "have matching partners in more than one role, or with no stake",
+            "tag": "have an activity that carries more than one tag"}
     return f"{n:,} of the {len(values):,} {what.get(key, 'hold more than one value')} and {'is' if n == 1 else 'are'} counted under each."
+
+
+def _find_tag_note(connection: sqlite3.Connection, query: dict[str, Any], *keys: str | None) -> str | None:
+    """Said under a count by tag (decision 8): how many of the contracts under
+    a tag have their activity marked as inferred by the data-entry team."""
+    if "tag" not in keys:
+        return None
+    tagged = query["tags"]["tagged"]
+    if not tagged:
+        return None
+    under, marked = _find_exec(
+        connection,
+        f"SELECT COUNT(*), SUM(COALESCE(c.economic_sector_db, 0) = 1) FROM contract c WHERE {query['where_sql']} AND {_find_tag_sql(tagged)}",
+        list(query["total_params"]),
+    )[0]
+    if not marked:
+        return None
+    return (f"{int(marked):,} of the {int(under):,} under a tag {'has its' if marked == 1 else 'have their'} "
+            "activity marked as inferred by the data-entry team.")
 
 
 def find_count(connection: sqlite3.Connection, query: dict[str, Any], by: str, by2: str | None = None) -> dict[str, Any]:
@@ -9529,9 +9735,9 @@ def find_count(connection: sqlite3.Connection, query: dict[str, Any], by: str, b
         raise HTTPException(status_code=400, detail="Choose two different groupings.")
     ids, values = _find_group_rows(connection, query, by)
     groups = _find_groups(values)
-    names = _find_group_names(connection, by, set(groups))
+    names = _find_group_names(connection, by, set(groups), query)
     shown, rest = _find_cut(by, groups, names, FIND_TOP_ROWS)
-    notes = [note for note in [_find_several(by, values), _find_part_note(query)] if note]
+    notes = [note for note in [_find_several(by, values), _find_part_note(query), _find_tag_note(connection, query, by, by2)] if note]
     # the values shown, "all others", then "not recorded"
     rows = [{"value": v, "name": names[v], "ids": sorted(groups[v])} for v in shown if v is not None]
     if rest:
@@ -9543,6 +9749,7 @@ def find_count(connection: sqlite3.Connection, query: dict[str, Any], by: str, b
         )
     if None in shown:
         rows.append({"value": None, "name": names[None], "ids": sorted(groups[None])})
+    rows += [{"value": v, "name": names[v], "ids": sorted(groups[v])} for v in sorted(groups, key=str) if _find_aside(v)]
     out: dict[str, Any] = {
         "total": len(ids),
         "by": {"key": by, "label": FIND_GROUPINGS[by]["label"]},
@@ -9552,7 +9759,7 @@ def find_count(connection: sqlite3.Connection, query: dict[str, Any], by: str, b
     if by2:
         _ids, values2 = _find_group_rows(connection, query, by2)
         groups2 = _find_groups(values2)
-        names2 = _find_group_names(connection, by2, set(groups2))
+        names2 = _find_group_names(connection, by2, set(groups2), query)
         shown2, rest2 = _find_cut(by2, groups2, names2, FIND_TOP_COLUMNS)
         columns = [{"value": v, "name": names2[v], "ids": groups2[v]} for v in shown2 if v is not None]
         if rest2:
@@ -9561,6 +9768,7 @@ def find_count(connection: sqlite3.Connection, query: dict[str, Any], by: str, b
         if None in shown2:
             columns.append({"value": None, "name": names2[None], "ids": groups2[None]})
             notes.append(f"The {FIND_TOP_COLUMNS} largest columns are shown; “all others” gathers the other {len(rest2):,}.")
+        columns += [{"value": v, "name": names2[v], "ids": groups2[v]} for v in sorted(groups2, key=str) if _find_aside(v)]
         several = _find_several(by2, values2)
         if several:
             notes.append(several)
@@ -9623,7 +9831,7 @@ def find_time(
     if split:
         ids, values = _find_group_rows(connection, head, split)
         groups = _find_groups(values)
-        names = _find_group_names(connection, split, set(groups))
+        names = _find_group_names(connection, split, set(groups), head)
         dated = {
             int(r[0]): r[1]
             for r in _find_exec(connection, f"SELECT c.contract_id, {_find_period(width)} FROM contract c WHERE {head['where_sql']}", head["total_params"])
@@ -10080,10 +10288,14 @@ def find_how(spec: Any) -> dict[str, Any]:
 # (12.4): table -> fields; "*" is every field, None the record itself (created,
 # hidden, restored). The change log does not record which figures moved, so a
 # saved question says how many edits touched what it reads, never which figure.
+_FIND_READS_TAGS = "reference_tag"  # not a table of the database: the tags, in the log
 _FIND_READS: dict[str, dict[str, set[str | None]]] = {
     "place": {"contract_place": {"*"}},
     "years": {"contract": {"registration_date"}},
     "activity": {"contract": {"economic_sector"}},
+    # the tag statements themselves are in the log's own tables (find_edits)
+    "tag": {"contract": {"economic_sector"}, _FIND_READS_TAGS: {"*"}},
+    "tagged": {"contract": {"economic_sector"}, _FIND_READS_TAGS: {"*"}},
     "currency": {"contract": {"currency_id"}},
     "register": {"contract": {"folder"}},
     "discretion": {"contract": {"pl_discretion", "ec_discretion"}},
@@ -10128,7 +10340,10 @@ def find_edits(
         return 0, None
     clauses: list[str] = []
     params: list[Any] = [since]
-    for table, fields in sorted((reads if reads is not None else _find_reads(spec)).items()):
+    read = reads if reads is not None else _find_reads(spec)
+    for table, fields in sorted(read.items()):
+        if table == _FIND_READS_TAGS:
+            continue
         if "*" in fields:
             clauses.append("r.db_table = ?")
             params.append(table)
@@ -10144,6 +10359,20 @@ def find_edits(
             f"WHERE e.event IN ('applied', 'reverted') AND e.at > ? AND ({' OR '.join(clauses)})",
             params,
         ).fetchone()
+        if _FIND_READS_TAGS in read:
+            # a question on tags also changes when a tag statement is made or withdrawn,
+            # or a tag is reworded, retired or restored
+            try:
+                for sql in (
+                    "SELECT COUNT(*), MAX(l.created_at) FROM reference_tag_link l WHERE l.created_at > ?",
+                    "SELECT COUNT(*), MAX(l.revoked_at) FROM reference_tag_link l WHERE l.revoked_at > ?",
+                    "SELECT COUNT(*), MAX(e.at) FROM reference_tag_event e WHERE e.event <> 'created' AND e.at > ?",
+                ):
+                    more, at = connection.execute(sql, [since]).fetchone()
+                    count = int(count or 0) + int(more or 0)
+                    last = max([t for t in (last, at) if t], default=None)
+            except sqlite3.Error:
+                pass  # a log from before the tags
     except sqlite3.Error:
         return 0, None
     finally:
@@ -10305,6 +10534,8 @@ FIND_STARTING_LABELS = {"library": "Library query"}
 # the library entry it answers and how the two are compared), a library entry
 # Find cannot ask yet (``library``, ``why``), or a question that waits for a
 # decision (``open``, ``waits``). A title left out is the library entry's own.
+# A waiting question with ``tagged`` is asked, as those Find questions, from the
+# day a phrase stands under a tag (find_starting); until then it waits.
 _WOMAN = {"partners": [{"quantifier": "any", "conditions": [{"kind": "woman"}]}]}
 _PROXY = {"partners": [{"quantifier": "any", "conditions": [{"kind": "proxy"}]}]}
 _APPEARANCE_SHARE = "A share of partner appearances, by decade."
@@ -10326,7 +10557,15 @@ FIND_STARTING: list[dict[str, Any]] = [
         {"spec": {"contract": [{"kind": "discretion", "choice": "activity"}]}, "library": "ec_discretion_yes",
          "same": "contracts"},
         {"open": "Activities compared across places and periods",
-         "waits": "Waits for decision 12a: how the recorded phrases are grouped."},
+         "waits": "Waits for decision 12a, taken up in §14: which groups of activities, under which names. "
+                  "It opens with the first tag given to a phrase.",
+         "tagged": [
+             # every contract, so "no tag", "no activity recorded" and the missing entry show as rows (decision 2)
+             {"title": "Activities compared across places", "spec": {},
+              "view": {"view": "count", "by": "tag", "by2": "place"}},
+             {"title": "Activities compared across periods", "spec": {"contract": [{"kind": "tagged", "choice": "any"}]},
+              "view": {"view": "compare", "split": "tag", "period": "half"}},
+         ]},
     ]},
     {"group": "With what money", "items": [
         {"spec": {}, "view": {"view": "count", "by": "currency"}, "library": "currency_frequency", "same": "currency"},
@@ -10529,12 +10768,18 @@ def find_starting(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     sentence and today's count, each library entry with why it stays one, and
     each question that waits for a decision, without a number."""
     library = {q["id"]: q for q in ANALYSIS_LIBRARY}
-    asked = [item for group in FIND_STARTING for item in group["items"] if "spec" in item]
+    # a question that waited for the tags is asked once a phrase stands under one
+    tags = bool(find_tags(connection)["tagged"])
+    groups = [
+        (group["group"], [ask for item in group["items"] for ask in (item["tagged"] if tags and "tagged" in item else [item])])
+        for group in FIND_STARTING
+    ]
+    asked = [item for _name, listed in groups for item in listed if "spec" in item]
     built = {id(item): query for item, query in zip(asked, _find_build_on(connection, [i["spec"] for i in asked]))}
     out = []
-    for group in FIND_STARTING:
+    for name, listed in groups:
         items = []
-        for item in group["items"]:
+        for item in listed:
             if "open" in item:
                 items.append({"kind": "open", "title": item["open"], "waits": item["waits"]})
                 continue
@@ -10542,14 +10787,19 @@ def find_starting(connection: sqlite3.Connection) -> list[dict[str, Any]]:
             title = item.get("title") or entry.get("title", "")
             if "spec" in item:
                 query = built[id(item)]
-                by = item.get("view", {}).get("by")
-                says = f"{query['sentence']}, counted by {FIND_GROUPINGS[by]['label']}" if by else query["sentence"]
+                view = item.get("view", {})
+                by, by2, split = view.get("by"), view.get("by2"), view.get("split")
+                says = query["sentence"]
+                if split:
+                    says += f", per {_FIND_PERIOD_WORDS[view.get('period', 'decade')]}, split by {FIND_GROUPINGS[split]['label']}"
+                elif by:
+                    says += f", counted by {FIND_GROUPINGS[by]['label']}" + (f" and by {FIND_GROUPINGS[by2]['label']}" if by2 else "")
                 items.append({"kind": "find", "title": title, "says": says, "spec": query["spec"],
                               "view": item.get("view", {}), "count": _find_total(connection, query),
                               "library": item.get("library"), **({"differs": item["why"]} if "differs" in item else {})})
             else:
                 items.append({"kind": "library", "title": title, "says": item["why"], "library": item["library"]})
-        out.append({"group": group["group"], "items": items})
+        out.append({"group": name, "items": items})
     return out
 
 

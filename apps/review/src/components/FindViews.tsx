@@ -51,6 +51,11 @@ const GRID = "#ece4d8";
 const AXIS = "#c9bba6";
 const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
+/** A row that is no value of the grouping: "all others", "not recorded" or "no
+ * tag", and, under a count by tag, "no activity recorded" and a missing entry. */
+const isAside = (value: number | string | null) =>
+  value === null || value === "others" || (typeof value === "string" && value.startsWith("~"));
+
 function saveFile(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -181,7 +186,7 @@ export function CountView({
             {data.rows.map((row) => {
               const pct = share(row.ids.length, total);
               return (
-                <tr key={String(row.value)} className={row.value === "others" || row.value === null ? "is-aside" : ""}>
+                <tr key={String(row.value)} className={isAside(row.value) ? "is-aside" : ""}>
                   <td>{row.name}</td>
                   <td className="num">
                     <button type="button" className="find-cell" onClick={() => onOpen(row.ids, row.name)} disabled={!row.ids.length}>
@@ -239,7 +244,7 @@ function CrossTable({ data, show, onOpen }: { data: FindCountResult; show: Count
         </thead>
         <tbody>
           {data.rows.map((row) => (
-            <tr key={String(row.value)} className={row.value === "others" || row.value === null ? "is-aside" : ""}>
+            <tr key={String(row.value)} className={isAside(row.value) ? "is-aside" : ""}>
               <td>{row.name}</td>
               {(row.cells ?? []).map((cell, k) => (
                 <td key={k} className="num">

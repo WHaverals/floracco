@@ -48,8 +48,8 @@ const COMBINES: Combine[] = ["and", "or", "not"];
 const MAX_DEPTH = 3;
 
 /** Each condition kind as the registry describes it: its choices, or the kind
- * of values its picker offers ("place", "activity", "currency", "register",
- * "word"), and the words asking for a value ("Choose a place."). */
+ * of values its picker offers ("place", "activity", "tag", "currency",
+ * "register", "word"), and the words asking for a value ("Choose a place."). */
 export type KindTable = Record<string, { choices?: string[]; values?: string; pick?: string }>;
 export type Kinds = { contract: KindTable; partner: KindTable };
 
@@ -75,6 +75,8 @@ const QUANTIFIERS: Quantifier[] = ["any", "no", "every"];
 const YEAR = /^\d{1,4}$/;
 const ID = /^\d{1,10}$/;
 const REGISTER = /^[0-9A-Za-z]{1,20}$/;
+// A tag's own number, as Reference gives it.
+const TAG = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** One word: letters and digits, apostrophes inside (as the server's _FIND_WORD). */
 export const WORD = /^[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*$/u;
 const NONE = "none";
@@ -181,6 +183,7 @@ function valueOf(token: string, kind: string | undefined): Value | undefined {
   if (kind === "place" || kind === "activity" || kind === "currency") return ID.test(token) ? Number(token) : undefined;
   if (kind === "register") return REGISTER.test(token) ? token : undefined;
   if (kind === "word") return WORD.test(token) ? token : undefined;
+  if (kind === "tag") return TAG.test(token) ? token : undefined;
   return undefined;
 }
 
