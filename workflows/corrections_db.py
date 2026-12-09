@@ -114,6 +114,96 @@ CREATE TABLE IF NOT EXISTS reference_link (
 );
 CREATE INDEX IF NOT EXISTS ix_reflink_kind ON reference_link(kind, status);
 
+-- Words of a vocabulary's phrases (docs/reference/activity_tags_design.md, decision 9).
+-- reference_word_link: a reviewed statement that a word form is a form of the word
+-- listed under another form (its spelling, its singular or plural), or that two forms
+-- are explicitly NOT one word. reference_word_note: what a word means in these
+-- registers, in the reviewer's own words, with a reference as typed. Both are
+-- ADDITIVE: no phrase in main.db is touched, so they live only here and survive a
+-- reseed. Reversible via status='revoked'; rows are never deleted or rewritten.
+CREATE TABLE IF NOT EXISTS reference_word_link (
+  link_id     TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,        -- activity
+  rel         TEXT NOT NULL CHECK (rel IN ('form_of','not_a_form_of')),
+  form        TEXT NOT NULL,        -- a word form as it occurs in the phrases, lower case
+  head        TEXT NOT NULL,        -- form_of: the form the word is listed under; else the other form
+  via         TEXT,                 -- the candidate list that offered it: spelling | number; NULL = by hand
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  revoked_by  TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_refwordlink_kind ON reference_word_link(kind, status);
+
+CREATE TABLE IF NOT EXISTS reference_word_note (
+  note_id     TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,        -- activity
+  form        TEXT NOT NULL,        -- the word form the note was written at
+  meaning     TEXT NOT NULL,        -- the reviewer's own words
+  reference   TEXT,                 -- a work and a page, as typed: "Edler 1934, p. 271"
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  revoked_by  TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_refwordnote_kind ON reference_word_note(kind, status);
+
+-- Tags on a vocabulary's phrases (docs/reference/activity_tags_design.md, decisions 1-8).
+-- reference_tag: a named line of business with a written definition of what belongs
+-- under it. reference_tag_link: a reviewed statement that one whole phrase belongs
+-- under a tag, or explicitly does not. The system never assigns a tag. ADDITIVE: no
+-- phrase in main.db is touched, nothing is replayed, and the rows survive a reseed.
+-- term_text is the phrase as it stood when the statement was made: if the phrase
+-- under that number later reads differently (a renumbered seed), the statement is
+-- shown as needing a look and left out of every count.
+-- Rows are never deleted. A statement is withdrawn with status='revoked'. A tag's
+-- label and definition can be reworded and a tag retired or restored; every such
+-- step is kept in reference_tag_event with the wording as it then stood.
+CREATE TABLE IF NOT EXISTS reference_tag (
+  tag_id      TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,        -- activity
+  label       TEXT NOT NULL,        -- the current name
+  definition  TEXT NOT NULL,        -- what belongs under it, in the author's words
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','retired')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  retired_by  TEXT,
+  retired_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_reftag_kind ON reference_tag(kind, status);
+
+CREATE TABLE IF NOT EXISTS reference_tag_event (
+  event_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  tag_id      TEXT NOT NULL REFERENCES reference_tag(tag_id),
+  event       TEXT NOT NULL CHECK (event IN ('created','reworded','retired','restored')),
+  label       TEXT NOT NULL,        -- the wording as it stood after this step
+  definition  TEXT NOT NULL,
+  by          TEXT NOT NULL,
+  at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_reftagevent_tag ON reference_tag_event(tag_id, event_id);
+
+CREATE TABLE IF NOT EXISTS reference_tag_link (
+  link_id     TEXT PRIMARY KEY,
+  tag_id      TEXT NOT NULL REFERENCES reference_tag(tag_id),
+  term_id     INTEGER NOT NULL,     -- the phrase's number
+  term_text   TEXT NOT NULL,        -- the phrase as it stood when this was stated
+  rel         TEXT NOT NULL CHECK (rel IN ('belongs','does_not_belong')),
+  via         TEXT,                 -- the search words that listed it; NULL = picked by hand
+  reason      TEXT,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  revoked_by  TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_reftaglink_tag ON reference_tag_link(tag_id, status);
+CREATE INDEX IF NOT EXISTS ix_reftaglink_term ON reference_tag_link(term_id, status);
+-- One standing statement per phrase and tag; a new one replaces it (the old row stays, revoked).
+CREATE UNIQUE INDEX IF NOT EXISTS ux_reftaglink_standing ON reference_tag_link(tag_id, term_id) WHERE status='active';
+
 -- Immutable history for person-identity review. `reference_link` is the active
 -- projection; this records exactly what a reviewer did and what evidence they
 -- saw, including deferrals and split flags that are not links.
@@ -483,6 +573,206 @@ def decided_pairs(conn: sqlite3.Connection, kind: str) -> set[frozenset[int]]:
     ):
         out.add(frozenset((int(r["from_id"]), int(r["to_id"]))))
     return out
+
+
+# --- Word statements (forms of one word, word notes) -------------------------
+
+
+def insert_reference_word_link(
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    rel: str,
+    form: str,
+    head: str,
+    by: str,
+    via: str | None = None,
+) -> str:
+    """Insert one statement about two word forms into the caller's transaction."""
+    link_id = str(uuid.uuid4())
+    conn.execute(
+        """INSERT INTO reference_word_link
+           (link_id, kind, rel, form, head, via, status, created_by, created_at)
+           VALUES (?,?,?,?,?,?, 'active', ?,?)""",
+        (link_id, kind, rel, form, head, via, by, now_iso()),
+    )
+    return link_id
+
+
+def active_reference_word_links(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM reference_word_link WHERE kind=? AND status='active' ORDER BY created_at, rowid",
+        (kind,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def revoke_reference_word_link(conn: sqlite3.Connection, link_id: str, by: str) -> bool:
+    """Withdraw one statement; the row stays, marked revoked."""
+    with conn:
+        return conn.execute(
+            "UPDATE reference_word_link SET status='revoked', revoked_by=?, revoked_at=? "
+            "WHERE link_id=? AND status='active'",
+            (by, now_iso(), link_id),
+        ).rowcount > 0
+
+
+def add_reference_word_note(
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    form: str,
+    meaning: str,
+    by: str,
+    reference: str | None = None,
+) -> str:
+    note_id = str(uuid.uuid4())
+    with conn:
+        conn.execute(
+            """INSERT INTO reference_word_note
+               (note_id, kind, form, meaning, reference, status, created_by, created_at)
+               VALUES (?,?,?,?,?, 'active', ?,?)""",
+            (note_id, kind, form, meaning, reference, by, now_iso()),
+        )
+    return note_id
+
+
+def active_reference_word_notes(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM reference_word_note WHERE kind=? AND status='active' ORDER BY created_at, rowid",
+        (kind,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def revoke_reference_word_note(conn: sqlite3.Connection, note_id: str, by: str) -> bool:
+    with conn:
+        return conn.execute(
+            "UPDATE reference_word_note SET status='revoked', revoked_by=?, revoked_at=? "
+            "WHERE note_id=? AND status='active'",
+            (by, now_iso(), note_id),
+        ).rowcount > 0
+
+
+# --- Tags on phrases ---------------------------------------------------------
+
+
+def _tag_event(conn: sqlite3.Connection, tag_id: str, event: str, label: str, definition: str, by: str, at: str) -> None:
+    conn.execute(
+        "INSERT INTO reference_tag_event (tag_id, event, label, definition, by, at) VALUES (?,?,?,?,?,?)",
+        (tag_id, event, label, definition, by, at),
+    )
+
+
+def create_reference_tag(conn: sqlite3.Connection, *, kind: str, label: str, definition: str, by: str) -> str:
+    """A new tag with its definition; the first line of its history."""
+    tag_id, at = str(uuid.uuid4()), now_iso()
+    with conn:
+        conn.execute(
+            """INSERT INTO reference_tag (tag_id, kind, label, definition, status, created_by, created_at)
+               VALUES (?,?,?,?, 'active', ?,?)""",
+            (tag_id, kind, label, definition, by, at),
+        )
+        _tag_event(conn, tag_id, "created", label, definition, by, at)
+    return tag_id
+
+
+def reference_tag_by_id(conn: sqlite3.Connection, tag_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM reference_tag WHERE tag_id=?", (tag_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def reference_tags(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
+    """Every tag of a vocabulary, retired ones included, oldest first."""
+    rows = conn.execute("SELECT * FROM reference_tag WHERE kind=? ORDER BY created_at, rowid", (kind,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reference_tag_events(conn: sqlite3.Connection, tag_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM reference_tag_event WHERE tag_id=? ORDER BY event_id", (tag_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reword_reference_tag(conn: sqlite3.Connection, tag_id: str, *, label: str, definition: str, by: str) -> bool:
+    """Give a tag a new name or definition; the earlier wording stays in its history."""
+    at = now_iso()
+    with conn:
+        changed = conn.execute(
+            "UPDATE reference_tag SET label=?, definition=? WHERE tag_id=?", (label, definition, tag_id)
+        ).rowcount > 0
+        if changed:
+            _tag_event(conn, tag_id, "reworded", label, definition, by, at)
+    return changed
+
+
+def set_reference_tag_status(conn: sqlite3.Connection, tag_id: str, *, retired: bool, by: str) -> bool:
+    """Retire a tag (it leaves the lists and the counts; its statements stay) or
+    restore it. False when it is already in that state or does not exist."""
+    at = now_iso()
+    with conn:
+        tag = reference_tag_by_id(conn, tag_id)
+        if not tag or (tag["status"] == "retired") == retired:
+            return False
+        if retired:
+            conn.execute(
+                "UPDATE reference_tag SET status='retired', retired_by=?, retired_at=? WHERE tag_id=?", (by, at, tag_id)
+            )
+        else:
+            conn.execute(
+                "UPDATE reference_tag SET status='active', retired_by=NULL, retired_at=NULL WHERE tag_id=?", (tag_id,)
+            )
+        _tag_event(conn, tag_id, "retired" if retired else "restored", tag["label"], tag["definition"], by, at)
+    return True
+
+
+def insert_reference_tag_link(
+    conn: sqlite3.Connection,
+    *,
+    tag_id: str,
+    term_id: int,
+    term_text: str,
+    rel: str,
+    by: str,
+    via: str | None = None,
+    reason: str | None = None,
+) -> str:
+    """Insert one statement about a phrase and a tag into the caller's transaction."""
+    link_id = str(uuid.uuid4())
+    conn.execute(
+        """INSERT INTO reference_tag_link
+           (link_id, tag_id, term_id, term_text, rel, via, reason, status, created_by, created_at)
+           VALUES (?,?,?,?,?,?,?, 'active', ?,?)""",
+        (link_id, tag_id, int(term_id), term_text, rel, via, reason, by, now_iso()),
+    )
+    return link_id
+
+
+def set_reference_tag_link_revoked(conn: sqlite3.Connection, link_id: str, *, by: str) -> bool:
+    """Withdraw one statement inside the caller's transaction; the row stays."""
+    return conn.execute(
+        "UPDATE reference_tag_link SET status='revoked', revoked_by=?, revoked_at=? WHERE link_id=? AND status='active'",
+        (by, now_iso(), link_id),
+    ).rowcount > 0
+
+
+def revoke_reference_tag_link(conn: sqlite3.Connection, link_id: str, by: str) -> bool:
+    with conn:
+        return set_reference_tag_link_revoked(conn, link_id, by=by)
+
+
+def reference_tag_link_by_id(conn: sqlite3.Connection, link_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM reference_tag_link WHERE link_id=?", (link_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def active_reference_tag_links(conn: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
+    """Every standing statement of a vocabulary's tags, retired tags included, oldest first."""
+    rows = conn.execute(
+        """SELECT l.* FROM reference_tag_link l JOIN reference_tag t ON t.tag_id = l.tag_id
+           WHERE t.kind=? AND l.status='active' ORDER BY l.created_at, l.rowid""",
+        (kind,),
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def append_person_review_event(

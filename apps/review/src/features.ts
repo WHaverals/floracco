@@ -11,10 +11,15 @@
  *
  * To bring a tool into the pilot, delete its key here and push (Render
  * auto-redeploys). No other change needed.
+ *
+ * A key can also name one view inside a tool: "reference-words" and
+ * "reference-tags" are the Words and the Tags view of Reference's economic
+ * activities (the tab is left out and its address shows the list of phrases
+ * instead).
  */
 export const HIDDEN_TOOLS: ReadonlySet<string> = import.meta.env.DEV
   ? new Set<string>()
-  : new Set<string>(["reconcile"]);
+  : new Set<string>(["reconcile", "reference-words", "reference-tags"]);
 
 export function isToolHidden(key: string): boolean {
   return HIDDEN_TOOLS.has(key);

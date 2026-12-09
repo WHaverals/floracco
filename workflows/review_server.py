@@ -44,6 +44,7 @@ from workflows import (
     person_cache,
     place_cache,
     reference_match,
+    reference_words,
     search_index,
     word_cross_check,
 )
@@ -3004,6 +3005,871 @@ def db_reference_records(
         }
     finally:
         connection.close()
+
+
+# ---- Reference: the word list, forms of one word, word notes ----
+# The phrases of a vocabulary read word by word and counted: phrases, contracts
+# and years per word form. A form is listed as written; the system joins nothing.
+# People state that forms are one word (or different words) and what a word
+# means; those statements live in corrections.db, signed, dated and withdrawable,
+# and never change a phrase (docs/reference/activity_tags_design.md, decision 9).
+REFERENCE_WORD_KINDS = ("activity",)
+WORD_NOTE_MAX = 2000
+WORD_REFERENCE_MAX = 200
+
+
+def _word_kind(kind: str) -> None:
+    if kind not in REFERENCE_KINDS:
+        raise HTTPException(status_code=400, detail="Unknown vocabulary.")
+    if kind not in REFERENCE_WORD_KINDS:
+        raise HTTPException(status_code=400, detail="This list has no word list.")
+
+
+def _reference_word_index(
+    connection: sqlite3.Connection, kind: str
+) -> tuple[dict[str, dict[str, Any]], dict[int, str], dict[int, list[int | None]]]:
+    """The word index of a vocabulary's phrases in use, with the phrases and the
+    registration years of their contracts: the same live contracts the rail counts."""
+    table, id_col, name_col = REFERENCE_KINDS[kind]
+    phrases = {
+        int(r["id"]): r["value"]
+        for r in connection.execute(f"SELECT {id_col} AS id, {name_col} AS value FROM {table}")
+        if (r["value"] or "").strip()
+    }
+    year_of = {
+        int(r["contract_id"]): network_year(r["registration_date"])
+        for r in connection.execute("SELECT contract_id, registration_date FROM contract WHERE is_deleted = 0")
+    }
+    contract_years = {
+        term: [year_of.get(c) for c in sorted(set().union(*parts.values()))]
+        for term, parts in _reference_contracts(connection, kind).items()
+        if term in phrases
+    }
+    return reference_words.word_index(phrases, contract_years), phrases, contract_years
+
+
+def _word_statements(kind: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The active statements about this vocabulary's words: links and notes."""
+    clog = open_corrections()
+    try:
+        return (
+            corrections_db.active_reference_word_links(clog, kind),
+            corrections_db.active_reference_word_notes(clog, kind),
+        )
+    finally:
+        clog.close()
+
+
+def _reference_word_row(word: str, index: dict[str, dict[str, Any]], counts: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One line of the list. ``counts`` replaces the form's own numbers (a word
+    with several forms shows them together)."""
+    entry = index.get(word)
+    numbers = counts or entry or {"phrase_ids": [], "contracts": 0, "first_year": None, "last_year": None}
+    return {
+        "word": word,
+        "value": entry["value"] if entry else word,
+        "phrases": len(numbers["phrase_ids"]),
+        "contracts": numbers["contracts"],
+        "first_year": numbers["first_year"],
+        "last_year": numbers["last_year"],
+    }
+
+
+def _word_lines(
+    index: dict[str, dict[str, Any]], contract_years: dict[int, list[int | None]], links: list[dict[str, Any]],
+    notes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The list's lines: a form on its own, or a stated word under its heading
+    with its forms beneath it. A form that is in no phrase in use any more stays
+    under its word with zeros; it is never dropped from a statement."""
+    stated = reference_words.words(links)
+    head_of = reference_words.heads(links)
+    noted = Counter(head_of.get(n["form"], n["form"]) for n in notes)
+    by_use = lambda r: (-r["contracts"], -r["phrases"], _lookup_norm(r["word"]), r["word"])  # noqa: E731
+    lines: list[dict[str, Any]] = []
+    for head, forms in stated.items():
+        line = _reference_word_row(head, index, reference_words.combined(index, forms, contract_years))
+        line["forms"] = sorted((_reference_word_row(f, index) for f in forms), key=by_use)
+        line["connecting"] = all(reference_words.is_connecting(f) for f in forms)
+        line["notes"] = noted.get(head, 0)
+        lines.append(line)
+    for form, entry in index.items():
+        if form not in head_of:
+            lines.append({**_reference_word_row(form, index), "forms": [], "connecting": entry["connecting"],
+                          "notes": noted.get(form, 0)})
+    return lines
+
+
+@app.get("/api/db/reference/{kind}/words")
+def db_reference_words(
+    kind: str,
+    q: str = "",
+    sort: str = "usage",
+    connecting: bool = False,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=60, ge=1, le=300),
+) -> dict[str, Any]:
+    """Every word form of the phrases in use, with its numbers of phrases and
+    contracts; forms a person has stated to be one word share a line, counted
+    together, with each form beneath it. The connecting words (a fixed list,
+    returned with the answer) are left out unless asked for; the totals always
+    describe the whole list."""
+    _word_kind(kind)
+    links, notes = _word_statements(kind)
+    connection = open_db()
+    try:
+        index, _phrases, contract_years = _reference_word_index(connection, kind)
+        lines = _word_lines(index, contract_years, links, notes)
+        by_use = lambda r: (-r["contracts"], -r["phrases"], _lookup_norm(r["word"]), r["word"])  # noqa: E731
+        content = [r for r in lines if not r["connecting"]]
+        top = [{"word": r["word"], "value": r["value"], "count": r["contracts"]} for r in sorted(content, key=by_use)[:12]]
+        shown = lines if connecting else content
+        needle = _lookup_norm(q)
+        if needle:
+            shown = [
+                r for r in shown
+                if needle in _lookup_norm(r["word"]) or any(needle in _lookup_norm(f["word"]) for f in r["forms"])
+            ]
+        if sort == "name":
+            shown.sort(key=lambda r: (_lookup_norm(r["word"]), r["word"]))
+        else:
+            shown.sort(key=by_use)
+        page = shown[offset : offset + limit]
+        return {
+            "kind": kind,
+            "total": len(shown),
+            "shown": len(page),
+            "offset": offset,
+            "words": [{k: v for k, v in r.items() if k != "connecting"} for r in page],
+            "top": top,
+            "forms_total": len(index),
+            "single_phrase_total": sum(1 for e in index.values() if len(e["phrase_ids"]) == 1),
+            "connecting_words": sorted((e["word"] for e in index.values() if e["connecting"]), key=_lookup_norm),
+            "phrases_total": len(contract_years),
+            "contracts_total": sum(len(years) for years in contract_years.values()),
+            "stated_words": sum(1 for r in lines if r["forms"]),
+            "notes_total": len(notes),
+            "to_confirm": {
+                "spelling": sum(1 for c in reference_words.spelling_candidates(index) if reference_words.undecided(c, links)),
+                "number": sum(1 for c in reference_words.number_candidates(index) if reference_words.undecided(c, links)),
+            },
+        }
+    finally:
+        connection.close()
+
+
+@app.get("/api/db/reference/{kind}/word")
+def db_reference_word(kind: str, word: str = "", together: bool = False) -> dict[str, Any]:
+    """One word form: its phrases with their contract counts and its contracts by
+    decade; the word it has been stated to be a form of, with every form's own
+    numbers; the notes on that word; the statements, each with who made it and
+    when. ``together`` gives the phrases and decades of all the word's forms."""
+    _word_kind(kind)
+    links, notes = _word_statements(kind)
+    connection = open_db()
+    try:
+        index, phrases, contract_years = _reference_word_index(connection, kind)
+        form = reference_words.word_key(word.strip())
+        head = reference_words.heads(links).get(form)
+        if form not in index and head is None:
+            raise HTTPException(status_code=404, detail="This word is not in any phrase in use.")
+        forms = reference_words.words(links).get(head, []) if head else []
+        all_forms = forms or [form]
+        own = index.get(form) or reference_words.combined(index, [], contract_years)
+        joint = reference_words.combined(index, all_forms, contract_years)
+        shown = joint if together and forms else own
+        matched = set(all_forms) if together and forms else {form}
+        stated = {ln["form"]: ln for ln in links if ln["rel"] == "form_of"}
+        by_use = lambda r: (-r["contracts"], -r["phrases"], _lookup_norm(r["word"]), r["word"])  # noqa: E731
+        form_rows = []
+        for f in forms:
+            row = _reference_word_row(f, index)
+            if f in stated:
+                ln = stated[f]
+                row["statement"] = {"link_id": ln["link_id"], "head": ln["head"], "via": ln["via"],
+                                    "created_by": ln["created_by"], "created_at": ln["created_at"]}
+            form_rows.append(row)
+        listed = sorted(
+            ({"id": pid, "value": phrases[pid], "count": len(contract_years[pid])} for pid in shown["phrase_ids"]),
+            key=lambda p: (-p["count"], _lookup_norm(p["value"]), p["id"]),
+        )
+        return {
+            "kind": kind,
+            **_reference_word_row(form, index),
+            "connecting": reference_words.is_connecting(form),
+            "together": bool(together and forms),
+            "shown": {
+                "phrases": len(shown["phrase_ids"]), "contracts": shown["contracts"],
+                "first_year": shown["first_year"], "last_year": shown["last_year"], "undated": shown["undated"],
+            },
+            "matched": sorted(matched),
+            "by_decade": [{"decade": k, "count": v} for k, v in sorted(shown["decades"].items())],
+            "phrase_list": listed,
+            "head": head,
+            "forms": sorted(form_rows, key=by_use),
+            "forms_together": _reference_word_row(head, index, joint) if forms else None,
+            "notes": [
+                {k: n[k] for k in ("note_id", "form", "meaning", "reference", "created_by", "created_at")}
+                for n in notes if n["form"] in all_forms
+            ],
+            "different": [
+                {"link_id": ln["link_id"], "other": ln["head"] if ln["form"] == form else ln["form"],
+                 "created_by": ln["created_by"], "created_at": ln["created_at"]}
+                for ln in links if ln["rel"] == "not_a_form_of" and form in (ln["form"], ln["head"])
+            ],
+        }
+    finally:
+        connection.close()
+
+
+@app.get("/api/db/reference/{kind}/word-forms")
+def db_reference_word_forms(kind: str) -> dict[str, Any]:
+    """The worklist: forms that may be one word, on two lists (possible
+    spellings; possible singular and plural), with the candidates a person has
+    already decided removed, and every active statement with who made it."""
+    _word_kind(kind)
+    links, _notes = _word_statements(kind)
+    connection = open_db()
+    try:
+        index, _phrases, _years = _reference_word_index(connection, kind)
+
+        def candidates(groups: list[list[str]]) -> list[dict[str, Any]]:
+            return [
+                {"key": "+".join(forms), "forms": [_reference_word_row(f, index) for f in forms]}
+                for forms in groups if reference_words.undecided(forms, links)
+            ]
+
+        return {
+            "kind": kind,
+            "spelling": candidates(reference_words.spelling_candidates(index)),
+            "number": candidates(reference_words.number_candidates(index)),
+            "statements": [
+                {
+                    "link_id": ln["link_id"], "rel": ln["rel"], "via": ln["via"],
+                    "form": _reference_word_row(ln["form"], index), "head": _reference_word_row(ln["head"], index),
+                    "created_by": ln["created_by"], "created_at": ln["created_at"],
+                }
+                for ln in reversed(links)
+            ],
+        }
+    finally:
+        connection.close()
+
+
+class WordSigner(BaseModel):
+    reviewer: str = Field(min_length=1)
+
+
+class WordFormsDecision(BaseModel):
+    reviewer: str = Field(min_length=1)
+    rel: str                      # form_of | not_a_form_of
+    forms: list[str] = Field(min_length=2, max_length=24)
+    head: str = ""                # form_of: the form the word is listed under
+    via: str | None = None        # spelling | number; None = stated by hand
+
+
+@app.post("/api/db/reference/{kind}/word-forms")
+@serialized_write
+def db_reference_word_forms_decide(kind: str, action: WordFormsDecision) -> dict[str, Any]:
+    """State that several forms are one word, listed under one of them, or that
+    they are different words. One statement per form (or per pair), all written
+    together or not at all. Nothing existing is undone: a statement that stands
+    in the way is named in the refusal."""
+    _word_kind(kind)
+    reviewer = action.reviewer.strip()
+    if not reviewer:
+        raise HTTPException(status_code=400, detail="Enter your initials first.")
+    if action.rel not in ("form_of", "not_a_form_of"):
+        raise HTTPException(status_code=400, detail="Unknown statement.")
+    if action.via not in (None, "spelling", "number"):
+        raise HTTPException(status_code=400, detail="Unknown list.")
+    forms = list(dict.fromkeys(reference_words.word_key(f.strip()) for f in action.forms))
+    head = reference_words.word_key(action.head.strip())
+    connection = open_db()
+    try:
+        index, _phrases, _years = _reference_word_index(connection, kind)
+    finally:
+        connection.close()
+    for form in forms:
+        if form not in index:
+            raise HTTPException(status_code=400, detail=f"No phrase in use contains “{form}” as a word.")
+    if len(forms) < 2:
+        raise HTTPException(status_code=400, detail="A statement needs two different forms.")
+    clog = open_corrections()
+    try:
+        links = corrections_db.active_reference_word_links(clog, kind)
+        if action.rel == "form_of":
+            if head not in forms:
+                raise HTTPException(status_code=400, detail="The form the word is listed under must be one of the forms.")
+            todo, refusal = reference_words.plan_one_word(forms, head, links)
+            pairs = [(form, head) for form in todo]
+        else:
+            pairs, refusal = reference_words.plan_different_words(forms, links)
+        if refusal:
+            raise HTTPException(status_code=409, detail=refusal)
+        with clog:
+            link_ids = [
+                corrections_db.insert_reference_word_link(
+                    clog, kind=kind, rel=action.rel, form=form, head=other, by=reviewer, via=action.via
+                )
+                for form, other in pairs
+            ]
+        return {"ok": True, "link_ids": link_ids}
+    finally:
+        clog.close()
+
+
+@app.post("/api/db/reference/word-link/{link_id}/revoke")
+@serialized_write
+def db_reference_word_link_revoke(link_id: str, action: WordSigner) -> dict[str, Any]:
+    clog = open_corrections()
+    try:
+        if not corrections_db.revoke_reference_word_link(clog, link_id, by=action.reviewer.strip()):
+            raise HTTPException(status_code=404, detail="This statement no longer exists or was already undone.")
+        return {"ok": True}
+    finally:
+        clog.close()
+
+
+class WordNote(BaseModel):
+    reviewer: str = Field(min_length=1)
+    form: str
+    meaning: str
+    reference: str = ""
+
+
+@app.post("/api/db/reference/{kind}/word-note")
+@serialized_write
+def db_reference_word_note(kind: str, action: WordNote) -> dict[str, Any]:
+    """Record what a word means, in the reviewer's own words, with a reference
+    as typed. Signed and dated; a note is withdrawn, never rewritten."""
+    _word_kind(kind)
+    reviewer, meaning, reference = action.reviewer.strip(), action.meaning.strip(), action.reference.strip()
+    if not reviewer:
+        raise HTTPException(status_code=400, detail="Enter your initials first.")
+    if not meaning:
+        raise HTTPException(status_code=400, detail="Write what the word means first.")
+    if len(meaning) > WORD_NOTE_MAX or len(reference) > WORD_REFERENCE_MAX:
+        raise HTTPException(status_code=400, detail="The note or its reference is too long.")
+    form = reference_words.word_key(action.form.strip())
+    connection = open_db()
+    try:
+        index, _phrases, _years = _reference_word_index(connection, kind)
+    finally:
+        connection.close()
+    if form not in index:
+        raise HTTPException(status_code=400, detail=f"No phrase in use contains “{form}” as a word.")
+    clog = open_corrections()
+    try:
+        note_id = corrections_db.add_reference_word_note(
+            clog, kind=kind, form=form, meaning=meaning, by=reviewer, reference=reference or None
+        )
+        return {"ok": True, "note_id": note_id}
+    finally:
+        clog.close()
+
+
+@app.post("/api/db/reference/word-note/{note_id}/revoke")
+@serialized_write
+def db_reference_word_note_revoke(note_id: str, action: WordSigner) -> dict[str, Any]:
+    clog = open_corrections()
+    try:
+        if not corrections_db.revoke_reference_word_note(clog, note_id, by=action.reviewer.strip()):
+            raise HTTPException(status_code=404, detail="This note no longer exists or was already withdrawn.")
+        return {"ok": True}
+    finally:
+        clog.close()
+
+
+# ---- Reference: tags on phrases ----
+# People give named tags to whole phrases (docs/reference/activity_tags_design.md,
+# decisions 1-8). The system never assigns one: it stores what a person states,
+# signed and dated, and counts. A tag needs a written definition. A statement is
+# about one phrase and one tag, "belongs" or "does not belong"; several tags per
+# phrase are normal, and a count by tag counts a contract once under each of its
+# tags, so tags are never added together. Everything lives in corrections.db.
+REFERENCE_TAG_KINDS = ("activity",)
+TAG_LABEL_MAX = 80
+TAG_DEFINITION_MAX = 2000
+TAG_VIA_MAX = 200
+TAG_REASON_MAX = 500
+
+
+def _tag_kind(kind: str) -> None:
+    if kind not in REFERENCE_KINDS:
+        raise HTTPException(status_code=400, detail="Unknown vocabulary.")
+    if kind not in REFERENCE_TAG_KINDS:
+        raise HTTPException(status_code=400, detail="This list has no tags.")
+
+
+def _tag_phrases(connection: sqlite3.Connection, kind: str) -> tuple[dict[int, str], dict[int, set[int]]]:
+    """The phrases of a vocabulary as they read now, and the live contracts of each."""
+    table, id_col, name_col = REFERENCE_KINDS[kind]
+    phrases = {
+        int(r["id"]): r["value"]
+        for r in connection.execute(f"SELECT {id_col} AS id, {name_col} AS value FROM {table}")
+        if (r["value"] or "").strip()
+    }
+    contracts = {
+        term: set().union(*parts.values())
+        for term, parts in _reference_contracts(connection, kind).items()
+        if term in phrases
+    }
+    return phrases, contracts
+
+
+def _tag_statement(ln: dict[str, Any], phrases: dict[int, str], contracts: dict[int, set[int]]) -> dict[str, Any]:
+    """One statement for display. ``needs_look``: the phrase under that number
+    no longer reads as it did when the statement was made (or is gone), so the
+    statement is shown apart and left out of every count."""
+    term_id = int(ln["term_id"])
+    now = phrases.get(term_id)
+    stands = now is not None and now == ln["term_text"]
+    return {
+        "link_id": ln["link_id"],
+        "tag_id": ln["tag_id"],
+        "term_id": term_id,
+        "text": ln["term_text"],
+        "text_now": now,
+        "needs_look": not stands,
+        "contracts": len(contracts.get(term_id, ())) if stands else 0,
+        "rel": ln["rel"],
+        "via": ln["via"],
+        "reason": ln["reason"],
+        "created_by": ln["created_by"],
+        "created_at": ln["created_at"],
+    }
+
+
+def _tag_public(tag: dict[str, Any]) -> dict[str, Any]:
+    keys = ("tag_id", "kind", "label", "definition", "status", "created_by", "created_at", "retired_by", "retired_at")
+    return {k: tag[k] for k in keys}
+
+
+def _tag_label_taken(tags: list[dict[str, Any]], label: str, *, but: str | None = None) -> bool:
+    """Two tags in use cannot share a name (capitals and accents aside)."""
+    wanted = _lookup_norm(label)
+    return any(t["status"] == "active" and t["tag_id"] != but and _lookup_norm(t["label"]) == wanted for t in tags)
+
+
+def _tag_wording(label: str, definition: str) -> tuple[str, str]:
+    label, definition = re.sub(r"\s+", " ", label).strip(), definition.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Give the tag a name first.")
+    if not definition:
+        raise HTTPException(status_code=400, detail="Write what belongs under the tag first.")
+    if len(label) > TAG_LABEL_MAX or len(definition) > TAG_DEFINITION_MAX:
+        raise HTTPException(status_code=400, detail="The name or the definition is too long.")
+    return label, definition
+
+
+def _signed(reviewer: str) -> str:
+    reviewer = reviewer.strip()
+    if not reviewer:
+        raise HTTPException(status_code=400, detail="Enter your initials first.")
+    return reviewer
+
+
+@app.get("/api/db/reference/{kind}/tags")
+def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
+    """The tags of a vocabulary, each with its definition and its numbers:
+    phrases stated to belong, the live contracts of those phrases, phrases stated
+    not to belong, and statements that need a look. ``coverage`` says how many
+    contracts with a phrase have at least one tag; it is not a sum over tags."""
+    _tag_kind(kind)
+    clog = open_corrections()
+    try:
+        tags = corrections_db.reference_tags(clog, kind)
+        links = corrections_db.active_reference_tag_links(clog, kind)
+    finally:
+        clog.close()
+    connection = open_db()
+    try:
+        phrases, contracts = _tag_phrases(connection, kind)
+    finally:
+        connection.close()
+    by_tag: dict[str, list[dict[str, Any]]] = {}
+    for ln in links:
+        by_tag.setdefault(ln["tag_id"], []).append(_tag_statement(ln, phrases, contracts))
+    listed, tagged_phrases = [], set()
+    tags_per_phrase: Counter[int] = Counter()
+    for tag in tags:
+        rows = by_tag.get(tag["tag_id"], [])
+        belongs = [r["term_id"] for r in rows if r["rel"] == "belongs" and not r["needs_look"]]
+        if tag["status"] == "active":
+            tagged_phrases.update(belongs)
+            tags_per_phrase.update(belongs)
+        elif not retired:
+            continue
+        listed.append({
+            **_tag_public(tag),
+            "phrases": len(belongs),
+            "contracts": len(set().union(*(contracts.get(t, set()) for t in belongs))),
+            "does_not_belong": sum(1 for r in rows if r["rel"] == "does_not_belong" and not r["needs_look"]),
+            "needs_look": sum(1 for r in rows if r["needs_look"]),
+        })
+    listed.sort(key=lambda t: (t["status"] != "active", _lookup_norm(t["label"]), t["tag_id"]))
+    with_phrase = set().union(*contracts.values()) if contracts else set()
+    tagged = set().union(*(contracts.get(t, set()) for t in tagged_phrases)) if tagged_phrases else set()
+    return {
+        "kind": kind,
+        "tags": listed,
+        "retired_total": sum(1 for t in tags if t["status"] == "retired"),
+        "coverage": {
+            "phrases_in_use": len(contracts),
+            "phrases_tagged": sum(1 for t in tagged_phrases if t in contracts),
+            "contracts_with_phrase": len(with_phrase),
+            "contracts_tagged": len(tagged),
+            "contracts_untagged": len(with_phrase - tagged),
+            # a contract has one phrase here; with several tags on it, it counts under each
+            "contracts_under_several_tags": len(
+                set().union(*(contracts.get(t, set()) for t, n in tags_per_phrase.items() if n > 1))
+            ),
+        },
+    }
+
+
+class TagWording(BaseModel):
+    reviewer: str = Field(min_length=1)
+    label: str
+    definition: str
+
+
+@app.post("/api/db/reference/{kind}/tags")
+@serialized_write
+def db_reference_tag_create(kind: str, action: TagWording) -> dict[str, Any]:
+    """Create a tag. It needs a name and a written definition of what belongs
+    under it, and a name no other tag in use carries."""
+    _tag_kind(kind)
+    reviewer = _signed(action.reviewer)
+    label, definition = _tag_wording(action.label, action.definition)
+    clog = open_corrections()
+    try:
+        if _tag_label_taken(corrections_db.reference_tags(clog, kind), label):
+            raise HTTPException(status_code=409, detail=f"There is already a tag called “{label}”.")
+        tag_id = corrections_db.create_reference_tag(clog, kind=kind, label=label, definition=definition, by=reviewer)
+        return {"ok": True, "tag_id": tag_id}
+    finally:
+        clog.close()
+
+
+def _tag_or_404(clog: sqlite3.Connection, tag_id: str) -> dict[str, Any]:
+    tag = corrections_db.reference_tag_by_id(clog, tag_id)
+    if not tag:
+        raise HTTPException(status_code=404, detail="This tag does not exist.")
+    return tag
+
+
+@app.get("/api/db/reference/tag/{tag_id}")
+def db_reference_tag(tag_id: str) -> dict[str, Any]:
+    """One tag: its definition, the history of its wording, and every standing
+    statement with who made it, when, and through which search. Statements whose
+    phrase no longer reads as it did are listed apart and counted nowhere."""
+    clog = open_corrections()
+    try:
+        tag = _tag_or_404(clog, tag_id)
+        events = corrections_db.reference_tag_events(clog, tag_id)
+        links = [ln for ln in corrections_db.active_reference_tag_links(clog, tag["kind"]) if ln["tag_id"] == tag_id]
+    finally:
+        clog.close()
+    connection = open_db()
+    try:
+        phrases, contracts = _tag_phrases(connection, tag["kind"])
+    finally:
+        connection.close()
+    rows = [_tag_statement(ln, phrases, contracts) for ln in links]
+    order = lambda r: (-r["contracts"], _lookup_norm(r["text"]), r["term_id"])  # noqa: E731
+    belongs = sorted((r for r in rows if r["rel"] == "belongs" and not r["needs_look"]), key=order)
+    searches = Counter(r["via"] for r in rows if r["via"])
+    return {
+        **_tag_public(tag),
+        "history": [{k: e[k] for k in ("event", "label", "definition", "by", "at")} for e in events],
+        "belongs": belongs,
+        "does_not_belong": sorted((r for r in rows if r["rel"] == "does_not_belong" and not r["needs_look"]), key=order),
+        "needs_look": sorted((r for r in rows if r["needs_look"]), key=order),
+        "phrases": len(belongs),
+        "contracts": len(set().union(*(contracts.get(r["term_id"], set()) for r in belongs))),
+        "searches": [{"via": via, "statements": n} for via, n in sorted(searches.items(), key=lambda kv: (-kv[1], kv[0]))],
+    }
+
+
+def _tag_via(q: str, brought: list[str]) -> str:
+    """The search as it is kept with a statement: the words typed and, in
+    brackets, the forms of the same word that were brought along."""
+    typed = re.sub(r"\s+", " ", q).strip()
+    return f"{typed} (+ {', '.join(brought)})" if brought else typed
+
+
+@app.get("/api/db/reference/tag/{tag_id}/worklist")
+def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False) -> dict[str, Any]:
+    """The phrases a search lists, for a person to tick under this tag. Nothing
+    here assigns anything.
+
+    A phrase is listed when its text contains the words typed (capitals, accents
+    and apostrophe style aside), so *seta* also lists *setaiolo*. When one word
+    is typed and a person has stated other forms to be the same word, phrases
+    holding one of those forms as a word are listed too, each saying which form
+    matched. Phrases a person has linked as the same wording in another spelling
+    are shown together as one line, also the members the search did not find,
+    so one tick can state the whole group. Unused phrases are left out unless
+    asked for. Each phrase carries its standing statement for this tag, if any;
+    one that needs a look counts as undecided."""
+    clog = open_corrections()
+    try:
+        tag = _tag_or_404(clog, tag_id)
+        kind = tag["kind"]
+        standing = {
+            int(ln["term_id"]): ln
+            for ln in corrections_db.active_reference_tag_links(clog, kind) if ln["tag_id"] == tag_id
+        }
+        same_as = [
+            (int(ln["from_id"]), int(ln["to_id"]))
+            for ln in corrections_db.active_reference_links(clog, kind) if ln["rel"] in ("same_as", "variant_of")
+        ]
+        word_links = corrections_db.active_reference_word_links(clog, kind) if kind in REFERENCE_WORD_KINDS else []
+    finally:
+        clog.close()
+    typed = re.sub(r"\s+", " ", q).strip()
+    needle = _lookup_norm(typed)
+    answer: dict[str, Any] = {
+        "tag_id": tag_id, "label": tag["label"], "status": tag["status"], "q": typed, "unused": unused,
+        "via": None, "brought": [], "lines": [], "undecided": {"lines": 0, "phrases": 0, "contracts": 0}, "stated": 0,
+    }
+    if not needle:
+        return answer
+    connection = open_db()
+    try:
+        phrases, contracts = _tag_phrases(connection, kind)
+    finally:
+        connection.close()
+
+    # the other forms of the word typed, as stated by a person (one word typed only)
+    words_typed = reference_words.words_of(typed)
+    others: list[str] = []
+    if len(words_typed) == 1:
+        head = reference_words.heads(word_links).get(words_typed[0])
+        others = [f for f in reference_words.words(word_links).get(head, []) if f != words_typed[0]] if head else []
+
+    matched: dict[int, list[str]] = {}
+    for pid, text in phrases.items():
+        hits = [typed] if needle in _lookup_norm(text) else []
+        if others:
+            held = set(reference_words.words_of(text))
+            hits += [form for form in others if form in held]
+        if hits:
+            matched[pid] = hits
+    brought = [form for form in others if any(form in hits for hits in matched.values())]
+
+    # same-as groups: phrases a person linked as one wording in two spellings
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in same_as:
+        if a in phrases and b in phrases:
+            parent[find(a)] = find(b)
+    groups: dict[int, list[int]] = {}
+    for pid in parent:
+        groups.setdefault(find(pid), []).append(pid)
+
+    def phrase_row(pid: int) -> dict[str, Any]:
+        ln = standing.get(pid)
+        stands = ln is not None and ln["term_text"] == phrases[pid]
+        return {
+            "id": pid,
+            "value": phrases[pid],
+            "count": len(contracts.get(pid, ())),
+            "matched": matched.get(pid, []),
+            "statement": {
+                "link_id": ln["link_id"], "rel": ln["rel"], "created_by": ln["created_by"], "created_at": ln["created_at"],
+            } if ln is not None and stands else None,
+        }
+
+    lines, seen = [], set()
+    for pid in matched:
+        root = find(pid) if pid in parent else pid
+        if root in seen:
+            continue
+        seen.add(root)
+        members = [phrase_row(m) for m in groups.get(root, [pid])]
+        if not unused and not any(m["count"] for m in members):
+            continue
+        members.sort(key=lambda m: (-m["count"], _lookup_norm(m["value"]), m["id"]))
+        rels = {m["statement"]["rel"] if m["statement"] else None for m in members}
+        lines.append({
+            "key": str(min(m["id"] for m in members)),
+            "contracts": sum(m["count"] for m in members),
+            "state": "undecided" if rels == {None} else rels.pop() if len(rels) == 1 else "partly",
+            "phrases": members,
+        })
+    lines.sort(key=lambda ln: (-ln["contracts"], _lookup_norm(ln["phrases"][0]["value"]), ln["key"]))
+    open_lines = [ln for ln in lines if ln["state"] in ("undecided", "partly")]
+    answer.update({
+        "via": _tag_via(typed, brought),
+        "brought": brought,
+        "lines": lines,
+        "undecided": {
+            "lines": len(open_lines),
+            "phrases": sum(1 for ln in open_lines for m in ln["phrases"] if not m["statement"]),
+            "contracts": sum(m["count"] for ln in open_lines for m in ln["phrases"] if not m["statement"]),
+        },
+        "stated": sum(1 for ln in lines for m in ln["phrases"] if m["statement"]),
+    })
+    return answer
+
+
+@app.post("/api/db/reference/tag/{tag_id}/wording")
+@serialized_write
+def db_reference_tag_reword(tag_id: str, action: TagWording) -> dict[str, Any]:
+    """Change a tag's name or definition. The earlier wording stays in its history."""
+    reviewer = _signed(action.reviewer)
+    label, definition = _tag_wording(action.label, action.definition)
+    clog = open_corrections()
+    try:
+        tag = _tag_or_404(clog, tag_id)
+        if (tag["label"], tag["definition"]) == (label, definition):
+            raise HTTPException(status_code=400, detail="The name and the definition are as they were.")
+        if _tag_label_taken(corrections_db.reference_tags(clog, tag["kind"]), label, but=tag_id):
+            raise HTTPException(status_code=409, detail=f"There is already a tag called “{label}”.")
+        corrections_db.reword_reference_tag(clog, tag_id, label=label, definition=definition, by=reviewer)
+        return {"ok": True}
+    finally:
+        clog.close()
+
+
+def _tag_set_retired(tag_id: str, reviewer: str, retired: bool) -> dict[str, Any]:
+    reviewer = _signed(reviewer)
+    clog = open_corrections()
+    try:
+        tag = _tag_or_404(clog, tag_id)
+        if not retired and _tag_label_taken(corrections_db.reference_tags(clog, tag["kind"]), tag["label"], but=tag_id):
+            raise HTTPException(status_code=409, detail=f"There is already a tag called “{tag['label']}”.")
+        if not corrections_db.set_reference_tag_status(clog, tag_id, retired=retired, by=reviewer):
+            raise HTTPException(
+                status_code=409, detail="This tag is already retired." if retired else "This tag is in use already."
+            )
+        return {"ok": True}
+    finally:
+        clog.close()
+
+
+@app.post("/api/db/reference/tag/{tag_id}/retire")
+@serialized_write
+def db_reference_tag_retire(tag_id: str, action: WordSigner) -> dict[str, Any]:
+    """Take a tag out of the lists and the counts. Its statements are kept, and
+    it can be restored."""
+    return _tag_set_retired(tag_id, action.reviewer, True)
+
+
+@app.post("/api/db/reference/tag/{tag_id}/restore")
+@serialized_write
+def db_reference_tag_restore(tag_id: str, action: WordSigner) -> dict[str, Any]:
+    return _tag_set_retired(tag_id, action.reviewer, False)
+
+
+class TagPhrases(BaseModel):
+    reviewer: str = Field(min_length=1)
+    rel: str                                   # belongs | does_not_belong
+    term_ids: list[int] = Field(min_length=1, max_length=2500)   # a whole worklist in one go
+    via: str | None = None                     # the search words that listed them; None = picked by hand
+    reason: str = ""
+
+
+@app.post("/api/db/reference/tag/{tag_id}/phrases")
+@serialized_write
+def db_reference_tag_phrases(tag_id: str, action: TagPhrases) -> dict[str, Any]:
+    """State that phrases belong under a tag, or do not: one signed row per
+    phrase, with the phrase as it reads now and the search that listed it, all
+    written together or not at all. A phrase that already carries the same
+    statement is left as it is. A new statement about a phrase replaces the
+    standing one for this tag, which is kept, marked withdrawn by the same hand."""
+    reviewer = _signed(action.reviewer)
+    if action.rel not in ("belongs", "does_not_belong"):
+        raise HTTPException(status_code=400, detail="Unknown statement.")
+    via, reason = (action.via or "").strip(), action.reason.strip()
+    if len(via) > TAG_VIA_MAX or len(reason) > TAG_REASON_MAX:
+        raise HTTPException(status_code=400, detail="The search words or the reason are too long.")
+    term_ids = list(dict.fromkeys(action.term_ids))
+    clog = open_corrections()
+    try:
+        tag = _tag_or_404(clog, tag_id)
+        if tag["status"] != "active":
+            raise HTTPException(status_code=409, detail="This tag is retired. Restore it first.")
+        connection = open_db()
+        try:
+            phrases, _contracts = _tag_phrases(connection, tag["kind"])
+        finally:
+            connection.close()
+        for term_id in term_ids:
+            if term_id not in phrases:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Only a phrase in the list can be tagged; {missing_entry_text(tag['kind'], term_id)}.",
+                )
+        standing = {
+            int(ln["term_id"]): ln
+            for ln in corrections_db.active_reference_tag_links(clog, tag["kind"]) if ln["tag_id"] == tag_id
+        }
+        link_ids, replaced, unchanged = [], [], 0
+        with clog:
+            for term_id in term_ids:
+                current = standing.get(term_id)
+                if current and current["rel"] == action.rel and current["term_text"] == phrases[term_id]:
+                    unchanged += 1
+                    continue
+                if current:
+                    corrections_db.set_reference_tag_link_revoked(clog, current["link_id"], by=reviewer)
+                    replaced.append(current["link_id"])
+                link_ids.append(corrections_db.insert_reference_tag_link(
+                    clog, tag_id=tag_id, term_id=term_id, term_text=phrases[term_id], rel=action.rel,
+                    by=reviewer, via=via or None, reason=reason or None,
+                ))
+        return {"ok": True, "link_ids": link_ids, "replaced": replaced, "unchanged": unchanged}
+    finally:
+        clog.close()
+
+
+@app.post("/api/db/reference/tag-link/{link_id}/revoke")
+@serialized_write
+def db_reference_tag_link_revoke(link_id: str, action: WordSigner) -> dict[str, Any]:
+    """Withdraw one statement. The row stays, marked withdrawn; the phrase is
+    undecided for that tag again."""
+    reviewer = _signed(action.reviewer)
+    clog = open_corrections()
+    try:
+        if not corrections_db.revoke_reference_tag_link(clog, link_id, by=reviewer):
+            raise HTTPException(status_code=404, detail="This statement no longer exists or was already withdrawn.")
+        return {"ok": True}
+    finally:
+        clog.close()
+
+
+@app.get("/api/db/reference/{kind}/{term_id}/tags")
+def db_reference_term_tags(kind: str, term_id: int) -> dict[str, Any]:
+    """The standing statements about one phrase, under the tags in use."""
+    _tag_kind(kind)
+    clog = open_corrections()
+    try:
+        tags = {t["tag_id"]: t for t in corrections_db.reference_tags(clog, kind) if t["status"] == "active"}
+        links = [
+            ln for ln in corrections_db.active_reference_tag_links(clog, kind)
+            if int(ln["term_id"]) == term_id and ln["tag_id"] in tags
+        ]
+    finally:
+        clog.close()
+    connection = open_db()
+    try:
+        phrases, contracts = _tag_phrases(connection, kind)
+    finally:
+        connection.close()
+    rows = [{**_tag_statement(ln, phrases, contracts), "label": tags[ln["tag_id"]]["label"]} for ln in links]
+    rows.sort(key=lambda r: (_lookup_norm(r["label"]), r["link_id"]))
+    return {"kind": kind, "term_id": term_id, "value": phrases.get(term_id), "statements": rows}
 
 
 # ---- Reference: duplicate finder + interpretive links (human curation) ----

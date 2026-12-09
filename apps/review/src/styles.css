@@ -2641,8 +2641,483 @@ progress {
   max-width: 320px;
 }
 
+/* --- Words: the phrases read word by word --- */
+.ref-words-note {
+  margin-bottom: 10px;
+}
+
+.ref-words-connecting {
+  font-style: italic;
+}
+
+/* The open word inside each of its phrases, on the light detail panel. */
+.ref-word-hit {
+  background: #f0e2c4;
+  border-radius: 3px;
+  color: inherit;
+  padding: 0 2px;
+}
+
+/* Rail: the way into the worklist, and a stated word with its forms beneath it. */
+.ref-word-review {
+  align-items: baseline;
+  background: transparent;
+  border: 1px solid #3a2f25;
+  border-radius: 9px;
+  color: #f0e8db;
+  cursor: pointer;
+  display: flex;
+  font-size: 0.84rem;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding: 7px 10px;
+  text-align: left;
+  width: 100%;
+}
+
+.ref-word-review:hover {
+  border-color: #6a5742;
+}
+
+.ref-word-review.is-active {
+  background: #d6aa7d;
+  border-color: #d6aa7d;
+  color: #1c150f;
+}
+
+.ref-word-review-count {
+  color: #cdbfa9;
+  font-size: 0.76rem;
+}
+
+.ref-word-review.is-active .ref-word-review-count {
+  color: #3a2a1c;
+}
+
+.ref-word-count {
+  border: 1px solid #5a4a3a;
+  border-radius: 999px;
+  color: #cdbfa9;
+  font-size: 0.68rem;
+  font-weight: 400;
+  margin-left: 8px;
+  padding: 0 7px;
+  vertical-align: 1px;
+}
+
+.db-result.is-active .ref-word-count {
+  border-color: #8a6a48;
+  color: #3a2a1c;
+}
+
+.ref-word-forms {
+  border-left: 1px solid #3a2f25;
+  list-style: none;
+  margin: 0 0 6px 16px;
+  padding: 0 0 0 8px;
+}
+
+.ref-word-form {
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: #cdbfa9;
+  cursor: pointer;
+  display: flex;
+  font-size: 0.84rem;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 3px 8px;
+  text-align: left;
+  width: 100%;
+}
+
+.ref-word-form:hover {
+  background: #221b15;
+}
+
+.ref-word-form.is-active {
+  background: #d6aa7d;
+  color: #1c150f;
+}
+
+.ref-word-form-count {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A word's page, on the light detail panel. */
+.ref-word-switch {
+  display: inline-flex;
+  gap: 6px;
+  margin: 12px 0 0;
+}
+
+.ref-word-switch .db-tab {
+  flex: 0 0 auto;
+  padding: 7px 14px;
+}
+
+.ref-word-see {
+  font-size: 0.78rem;
+  margin: 2px 0 0 18px;
+}
+
+.ref-word-table {
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  margin: 0 0 10px;
+  max-width: 780px;
+  width: 100%;
+}
+
+.ref-word-table th {
+  color: #6f6052;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  padding: 4px 12px 4px 6px;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.ref-word-table td {
+  border-top: 1px solid #e4d8c4;
+  color: #2e2620;
+  padding: 6px 12px 6px 6px;
+  vertical-align: baseline;
+}
+
+.ref-word-table .is-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.ref-word-table td:nth-child(-n + 4) {
+  white-space: nowrap;
+}
+
+.ref-word-table tr.is-open td {
+  background: #f5ece0;
+}
+
+.ref-word-table tfoot td {
+  border-top: 1px solid #c9b48f;
+  font-weight: 600;
+}
+
+.ref-word-different {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.ref-word-hand,
+.ref-word-note-row {
+  align-items: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.ref-word-hand label,
+.ref-word-note-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ref-word-hand input,
+.ref-word-note-row input,
+.ref-word-note-form textarea {
+  background: #fffaf3;
+  border: 1px solid #d8c7ac;
+  border-radius: 8px;
+  color: #2e2620;
+  font: inherit;
+  font-size: 0.88rem;
+  padding: 6px 10px;
+}
+
+.ref-word-hand input,
+.ref-word-note-row input {
+  width: 240px;
+}
+
+.ref-word-note-form {
+  max-width: 620px;
+}
+
+.ref-word-note-form textarea {
+  box-sizing: border-box;
+  resize: vertical;
+  width: 100%;
+}
+
+.ref-word-note {
+  border-left: 2px solid #d8c7ac;
+  margin: 0 0 12px;
+  max-width: 620px;
+  padding-left: 12px;
+}
+
+.ref-word-note-text {
+  color: #2e2620;
+  font-family: Georgia, "Times New Roman", serif;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ref-word-note-by {
+  font-size: 0.8rem;
+  margin: 3px 0 0;
+}
+
+/* --- Tags: named lines of business, given to whole phrases by people --- */
+.ref-tags-rail-head {
+  padding: 0 14px 6px;
+}
+
+.ref-tags-rail-head .db-show-hidden {
+  margin-top: 10px;
+}
+
+.ref-tag-definition {
+  color: #2e2620;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.02rem;
+  line-height: 1.5;
+  margin: 8px 0 0;
+  max-width: 660px;
+  white-space: pre-wrap;
+}
+
+.ref-tag-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.ref-tag-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  max-width: 620px;
+}
+
+.ref-tag-form label,
+.ref-tag-save label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ref-tag-form input,
+.ref-tag-form textarea,
+.ref-tag-save input,
+.ref-tag-searchbox {
+  background: #fffaf3;
+  border: 1px solid #d8c7ac;
+  border-radius: 8px;
+  color: #2e2620;
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 7px 10px;
+}
+
+.ref-tag-form textarea {
+  resize: vertical;
+}
+
+.ref-tag-statements {
+  list-style: none;
+  margin: 0;
+  max-height: none;
+  padding: 0;
+}
+
+.ref-tag-statement {
+  border-top: 1px solid #ece2d0;
+  padding: 2px 0 6px;
+}
+
+.ref-tag-statement:first-child {
+  border-top: 0;
+}
+
+.ref-tag-by {
+  font-size: 0.8rem;
+  margin: 0 0 0 12px;
+}
+
+.ref-tag-look {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 2px 12px;
+}
+
+.ref-tag-searches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+
+.ref-tag-search {
+  background: #fffaf3;
+  border: 1px solid #d8c7ac;
+  border-radius: 999px;
+  color: #2e2620;
+  cursor: pointer;
+  font-size: 0.82rem;
+  padding: 3px 10px;
+}
+
+.ref-tag-search:hover:not(:disabled) {
+  background: #f0e7d7;
+}
+
+.ref-tag-history {
+  font-size: 0.88rem;
+  line-height: 1.5;
+  list-style: none;
+  margin: 0;
+  max-width: 660px;
+  padding: 0;
+}
+
+.ref-tag-history li {
+  margin-bottom: 4px;
+}
+
+/* The worklist: a search, the lines to tick, the two statements. */
+.ref-tag-searchbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 18px 0 8px;
+}
+
+.ref-tag-searchbox {
+  flex: 1 1 280px;
+  font-size: 1rem;
+  max-width: 420px;
+  padding: 9px 12px;
+}
+
+.ref-tag-unused {
+  align-items: center;
+  color: #6f6052;
+  display: flex;
+  font-size: 0.85rem;
+  gap: 6px;
+}
+
+.ref-tag-ticks {
+  gap: 16px;
+  margin: 0 0 6px;
+}
+
+.ref-tag-lines {
+  border: 1px solid #e4d8c4;
+  border-radius: 12px;
+  list-style: none;
+  margin: 0;
+  max-width: 820px;
+  padding: 0;
+}
+
+.ref-tag-line {
+  align-items: flex-start;
+  border-top: 1px solid #ece2d0;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 0 12px 0 0;
+}
+
+.ref-tag-line:first-child {
+  border-top: 0;
+}
+
+.ref-tag-line.is-ticked {
+  background: #f5ece0;
+}
+
+.ref-tag-line label {
+  align-items: flex-start;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 0 8px 12px;
+}
+
+.ref-tag-line input {
+  margin-top: 4px;
+}
+
+.ref-tag-line-phrases {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ref-tag-line-phrase {
+  display: flex;
+  flex-direction: column;
+}
+
+.ref-tag-line-phrase + .ref-tag-line-phrase {
+  border-left: 2px solid #ddcdb2;
+  padding-left: 8px;
+}
+
+.ref-tag-line-text {
+  color: #2e2620;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.ref-tag-line-meta {
+  font-size: 0.78rem;
+}
+
+.ref-tag-line-open {
+  font-size: 0.78rem;
+  margin-top: 10px;
+}
+
+.ref-tag-save {
+  margin-top: 14px;
+  max-width: 820px;
+}
+
+.ref-tag-save input {
+  max-width: 420px;
+}
+
+.ref-tag-chosen {
+  font-size: 0.84rem;
+}
+
 /* --- Review duplicates worklist --- */
 .ref-mode {
+  flex-wrap: wrap;
+  gap: 4px;
   margin: 0 0 10px;
 }
 

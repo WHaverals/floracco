@@ -67,7 +67,7 @@ HUMAN_WORK = (
 
 FILE_ROLES = {
     "corrections.db": "THE authoritative human-change log: field edits, hide/restore, created rows, "
-                      "term links, People decisions. Irreplaceable.",
+                      "term links, People decisions, word statements and notes, tags on phrases. Irreplaceable.",
     "projects_at.sql": "The frozen seed (IAS MySQL export). With corrections.db this rebuilds the "
                        "working database.",
     "main.db": "The working database as it was on the server (= seed + replay of the log + live "
@@ -148,7 +148,41 @@ def log_counts(path: Path) -> dict[str, Any]:
             scalar("select max(created_at) from reference_link"),
             scalar("select max(created_at) from person_review_event"),
         ]
+        # The word statements (forms of one word, word notes) joined the log on 2026-12-09;
+        # a log taken before the server first opened it with those tables has neither.
+        words = {r[0] for r in conn.execute(
+            "select name from sqlite_master where type='table' and name in ('reference_word_link', 'reference_word_note')")}
+        word_counts: dict[str, Any] = {
+            "word_statements_active": None, "word_statements_by_rel_status_author": None,
+            "word_notes_active": None, "word_notes_by_status_author": None,
+        }
+        if "reference_word_link" in words:
+            latest.append(scalar("select max(created_at) from reference_word_link"))
+            word_counts["word_statements_active"] = scalar("select count(*) from reference_word_link where status='active'")
+            word_counts["word_statements_by_rel_status_author"] = tally("select rel, status, created_by from reference_word_link")
+        if "reference_word_note" in words:
+            latest.append(scalar("select max(created_at) from reference_word_note"))
+            word_counts["word_notes_active"] = scalar("select count(*) from reference_word_note where status='active'")
+            word_counts["word_notes_by_status_author"] = tally("select status, created_by from reference_word_note")
+        # Tags on phrases joined the log the same day, with the same tolerance for older logs.
+        tags = {r[0] for r in conn.execute(
+            "select name from sqlite_master where type='table' and name in "
+            "('reference_tag', 'reference_tag_event', 'reference_tag_link')")}
+        word_counts.update({"tags_in_use": None, "tags_by_status_author": None, "tag_history_steps": None,
+                            "tag_statements_active": None, "tag_statements_by_rel_status_author": None})
+        if "reference_tag" in tags:
+            word_counts["tags_in_use"] = scalar("select count(*) from reference_tag where status='active'")
+            word_counts["tags_by_status_author"] = tally("select status, created_by from reference_tag")
+        if "reference_tag_event" in tags:
+            latest.append(scalar("select max(at) from reference_tag_event"))
+            word_counts["tag_history_steps"] = scalar("select count(*) from reference_tag_event")
+        if "reference_tag_link" in tags:
+            latest.append(scalar("select max(created_at) from reference_tag_link"))
+            latest.append(scalar("select max(revoked_at) from reference_tag_link"))
+            word_counts["tag_statements_active"] = scalar("select count(*) from reference_tag_link where status='active'")
+            word_counts["tag_statements_by_rel_status_author"] = tally("select rel, status, created_by from reference_tag_link")
         return {
+            **word_counts,
             "change_request": scalar("select count(*) from change_request"),
             "change_request_by_author_status": tally("select created_by, status from change_request"),
             "change_event": scalar("select count(*) from change_event"),
@@ -302,6 +336,10 @@ def write_readme(folder: Path, manifest: dict[str, Any]) -> None:
         f"  record edits (change_request): {counts.get('change_request')}  by author/status: {counts.get('change_request_by_author_status')}",
         f"  term + identity links (reference_link): {counts.get('reference_link_active')} active  by kind/status/author: {counts.get('reference_link_by_kind_status_author')}",
         f"  People decision events: {counts.get('person_review_event')}  by action/author: {counts.get('person_review_event_by_action_author')}",
+        f"  word statements (reference_word_link): {counts.get('word_statements_active')} active  by statement/status/author: {counts.get('word_statements_by_rel_status_author')}",
+        f"  word notes (reference_word_note): {counts.get('word_notes_active')} active  by status/author: {counts.get('word_notes_by_status_author')}",
+        f"  tags (reference_tag): {counts.get('tags_in_use')} in use  by status/author: {counts.get('tags_by_status_author')}  history steps: {counts.get('tag_history_steps')}",
+        f"  tag statements (reference_tag_link): {counts.get('tag_statements_active')} active  by statement/status/author: {counts.get('tag_statements_by_rel_status_author')}",
         f"  latest human activity: {counts.get('latest_activity_utc')}",
         "",
         "VERIFIED FOR THIS FOLDER",

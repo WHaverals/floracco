@@ -244,6 +244,189 @@ export type ReferenceListResponse = {
   top: { value: string; count: number }[];
 };
 
+/* A word form of the phrases in use, as written (Reference, Words). `word` is
+ * the form in lower case, the key it is counted and linked under; `value` is
+ * the form as it is most often written (Levante). In the list, forms that a
+ * person has stated to be one word share a line: its numbers count the forms
+ * together and `forms` holds each form with its own. */
+export type ReferenceWord = {
+  word: string;
+  value: string;
+  phrases: number;
+  contracts: number;
+  first_year: number | null;
+  last_year: number | null;
+  forms?: ReferenceWord[];
+  notes?: number;
+};
+
+export type ReferenceWordsResponse = {
+  kind: ReferenceKind;
+  total: number;
+  shown: number;
+  offset: number;
+  words: ReferenceWord[];
+  top: { word: string; value: string; count: number }[];
+  forms_total: number;
+  single_phrase_total: number;
+  connecting_words: string[];
+  phrases_total: number;
+  contracts_total: number;
+  stated_words: number;
+  notes_total: number;
+  to_confirm: { spelling: number; number: number };
+};
+
+/* A person's statement about word forms, kept in corrections.db. */
+export type ReferenceWordStatement = {
+  link_id: string;
+  head: string;
+  via: "spelling" | "number" | null;
+  created_by: string;
+  created_at: string;
+};
+
+export type ReferenceWordNote = {
+  note_id: string;
+  form: string;
+  meaning: string;
+  reference: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+export type ReferenceWordResponse = Omit<ReferenceWord, "forms" | "notes"> & {
+  kind: ReferenceKind;
+  connecting: boolean;
+  /** Whether the phrases and decades below are those of all the word's forms. */
+  together: boolean;
+  shown: { phrases: number; contracts: number; first_year: number | null; last_year: number | null; undated: number };
+  matched: string[];
+  by_decade: { decade: number; count: number }[];
+  phrase_list: ReferenceTerm[];
+  /** The form this form's word is listed under; null when no statement mentions it. */
+  head: string | null;
+  forms: (ReferenceWord & { statement?: ReferenceWordStatement })[];
+  forms_together: ReferenceWord | null;
+  notes: ReferenceWordNote[];
+  different: { link_id: string; other: string; created_by: string; created_at: string }[];
+};
+
+export type ReferenceWordCandidate = { key: string; forms: ReferenceWord[] };
+
+export type ReferenceWordFormsResponse = {
+  kind: ReferenceKind;
+  spelling: ReferenceWordCandidate[];
+  number: ReferenceWordCandidate[];
+  statements: {
+    link_id: string;
+    rel: "form_of" | "not_a_form_of";
+    via: "spelling" | "number" | null;
+    form: ReferenceWord;
+    head: ReferenceWord;
+    created_by: string;
+    created_at: string;
+  }[];
+};
+
+/* Tags on the phrases of a vocabulary (Reference, Tags). People give them; the
+ * system only stores and counts. A contract counts once under each tag its
+ * phrase carries, so the numbers of two tags are never added together. */
+export type ReferenceTag = {
+  tag_id: string;
+  kind: ReferenceKind;
+  label: string;
+  definition: string;
+  status: "active" | "retired";
+  created_by: string;
+  created_at: string;
+  retired_by: string | null;
+  retired_at: string | null;
+};
+
+export type ReferenceTagListItem = ReferenceTag & {
+  phrases: number;
+  contracts: number;
+  does_not_belong: number;
+  needs_look: number;
+};
+
+export type ReferenceTagsResponse = {
+  kind: ReferenceKind;
+  tags: ReferenceTagListItem[];
+  retired_total: number;
+  coverage: {
+    phrases_in_use: number;
+    phrases_tagged: number;
+    contracts_with_phrase: number;
+    contracts_tagged: number;
+    contracts_untagged: number;
+    contracts_under_several_tags: number;
+  };
+};
+
+/* One signed statement about a phrase and a tag. `needs_look`: the phrase no
+ * longer reads as it did when the statement was made, so it is counted nowhere. */
+export type ReferenceTagStatement = {
+  link_id: string;
+  tag_id: string;
+  term_id: number;
+  text: string;
+  text_now: string | null;
+  needs_look: boolean;
+  contracts: number;
+  rel: "belongs" | "does_not_belong";
+  via: string | null;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+export type ReferenceTagResponse = ReferenceTag & {
+  history: {
+    event: "created" | "reworded" | "retired" | "restored";
+    label: string;
+    definition: string;
+    by: string;
+    at: string;
+  }[];
+  belongs: ReferenceTagStatement[];
+  does_not_belong: ReferenceTagStatement[];
+  needs_look: ReferenceTagStatement[];
+  phrases: number;
+  contracts: number;
+  searches: { via: string; statements: number }[];
+};
+
+export type ReferenceTagWorklistPhrase = {
+  id: number;
+  value: string;
+  count: number;
+  /** What made the search list it: the words typed, or a form brought along; empty for a linked spelling the search did not find. */
+  matched: string[];
+  statement: { link_id: string; rel: "belongs" | "does_not_belong"; created_by: string; created_at: string } | null;
+};
+
+export type ReferenceTagWorklistLine = {
+  key: string;
+  contracts: number;
+  state: "undecided" | "belongs" | "does_not_belong" | "partly";
+  phrases: ReferenceTagWorklistPhrase[];
+};
+
+export type ReferenceTagWorklistResponse = {
+  tag_id: string;
+  label: string;
+  status: "active" | "retired";
+  q: string;
+  unused: boolean;
+  via: string | null;
+  brought: string[];
+  lines: ReferenceTagWorklistLine[];
+  undecided: { lines: number; phrases: number; contracts: number };
+  stated: number;
+};
+
 export type PlaceResolution = {
   modern_name: string;
   country: string;

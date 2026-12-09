@@ -286,6 +286,132 @@ export function loadReference(
   return request(`/api/db/reference/${kind}${qs ? `?${qs}` : ""}`);
 }
 
+export function loadReferenceWords(
+  kind: import("./types").ReferenceKind,
+  opts: { q?: string; sort?: string; offset?: number; limit?: number; connecting?: boolean } = {},
+): Promise<import("./types").ReferenceWordsResponse> {
+  const params = new URLSearchParams();
+  if (opts.q) params.set("q", opts.q);
+  if (opts.sort) params.set("sort", opts.sort);
+  if (opts.offset) params.set("offset", String(opts.offset));
+  if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.connecting) params.set("connecting", "true");
+  const qs = params.toString();
+  return request(`/api/db/reference/${kind}/words${qs ? `?${qs}` : ""}`);
+}
+
+export function loadReferenceWord(
+  kind: import("./types").ReferenceKind,
+  word: string,
+  together = false,
+): Promise<import("./types").ReferenceWordResponse> {
+  return request(
+    `/api/db/reference/${kind}/word?word=${encodeURIComponent(word)}${together ? "&together=true" : ""}`,
+  );
+}
+
+export function loadReferenceWordForms(
+  kind: import("./types").ReferenceKind,
+): Promise<import("./types").ReferenceWordFormsResponse> {
+  return request(`/api/db/reference/${kind}/word-forms`);
+}
+
+/** State that forms are one word (listed under `head`) or different words. */
+export function decideReferenceWordForms(
+  kind: import("./types").ReferenceKind,
+  body: {
+    reviewer: string;
+    rel: "form_of" | "not_a_form_of";
+    forms: string[];
+    head?: string;
+    via?: "spelling" | "number" | null;
+  },
+): Promise<{ ok: boolean; link_ids: string[] }> {
+  return request(`/api/db/reference/${kind}/word-forms`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function revokeReferenceWordLink(linkId: string, body: { reviewer: string }): Promise<{ ok: boolean }> {
+  return request(`/api/db/reference/word-link/${linkId}/revoke`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function addReferenceWordNote(
+  kind: import("./types").ReferenceKind,
+  body: { reviewer: string; form: string; meaning: string; reference?: string },
+): Promise<{ ok: boolean; note_id: string }> {
+  return request(`/api/db/reference/${kind}/word-note`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function revokeReferenceWordNote(noteId: string, body: { reviewer: string }): Promise<{ ok: boolean }> {
+  return request(`/api/db/reference/word-note/${noteId}/revoke`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function loadReferenceTags(
+  kind: import("./types").ReferenceKind,
+  retired = false,
+): Promise<import("./types").ReferenceTagsResponse> {
+  return request(`/api/db/reference/${kind}/tags${retired ? "?retired=true" : ""}`);
+}
+
+export function createReferenceTag(
+  kind: import("./types").ReferenceKind,
+  body: { reviewer: string; label: string; definition: string },
+): Promise<{ ok: boolean; tag_id: string }> {
+  return request(`/api/db/reference/${kind}/tags`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function loadReferenceTag(tagId: string): Promise<import("./types").ReferenceTagResponse> {
+  return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}`);
+}
+
+export function rewordReferenceTag(
+  tagId: string,
+  body: { reviewer: string; label: string; definition: string },
+): Promise<{ ok: boolean }> {
+  return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/wording`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function setReferenceTagRetired(
+  tagId: string,
+  retired: boolean,
+  body: { reviewer: string },
+): Promise<{ ok: boolean }> {
+  return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/${retired ? "retire" : "restore"}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** State that phrases belong under a tag, or do not: one signed row per phrase. */
+export function stateReferenceTagPhrases(
+  tagId: string,
+  body: { reviewer: string; rel: "belongs" | "does_not_belong"; term_ids: number[]; via?: string | null; reason?: string },
+): Promise<{ ok: boolean; link_ids: string[]; replaced: string[]; unchanged: number }> {
+  return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/phrases`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function revokeReferenceTagLink(linkId: string, body: { reviewer: string }): Promise<{ ok: boolean }> {
+  return request(`/api/db/reference/tag-link/${encodeURIComponent(linkId)}/revoke`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function loadReferenceTagWorklist(
+  tagId: string,
+  q: string,
+  unused = false,
+): Promise<import("./types").ReferenceTagWorklistResponse> {
+  const params = new URLSearchParams({ q });
+  if (unused) params.set("unused", "true");
+  return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/worklist?${params.toString()}`);
+}
+
 export function loadReferenceDuplicates(
   kind: import("./types").ReferenceKind,
 ): Promise<import("./types").ReferenceDuplicatesResponse> {

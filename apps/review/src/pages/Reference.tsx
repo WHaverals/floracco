@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  addReferenceWordNote,
   createReferenceLink,
+  decideReferenceWordForms,
   loadReference,
   loadReferenceDuplicates,
   loadReferenceRecords,
+  loadReferenceWord,
+  loadReferenceWordForms,
+  loadReferenceWords,
   revokeReferenceLink,
+  revokeReferenceWordLink,
+  revokeReferenceWordNote,
 } from "../api";
+import { isToolHidden } from "../features";
 import { useLatest } from "../utils/latest";
+import { fmtContracts, fmtDay, fmtPhrases, fmtYears } from "../utils/referenceFormat";
+import { TagsPane, TagsRail, tagsPath, useReferenceTags } from "../components/ReferenceTags";
 import PlaceMap from "../components/PlaceMap";
 import CopyLinkButton from "../components/CopyLinkButton";
 import type {
@@ -16,6 +26,11 @@ import type {
   ReferenceListResponse,
   ReferenceRecordsResponse,
   ReferenceTerm,
+  ReferenceWord,
+  ReferenceWordCandidate,
+  ReferenceWordFormsResponse,
+  ReferenceWordResponse,
+  ReferenceWordsResponse,
 } from "../types";
 
 /* The four controlled vocabularies, as a reading surface. The system shows only
@@ -67,8 +82,6 @@ const VOCABS: {
     quick: ["seta", "lana", "cambi", "panni", "spezieria"],
   },
 ];
-
-const fmtContracts = (n: number) => `${n.toLocaleString()} contract${n === 1 ? "" : "s"}`;
 
 /** A term's number in the rail: the contracts that record it. */
 function usageLabel(n: number): string {
@@ -498,6 +511,858 @@ function referencePath(
   return `/reference/${kind}${termId != null ? `/${termId}` : ""}${tail ? `?${tail}` : ""}`;
 }
 
+/* ---- Words: the phrases of the economic activities, read word by word ----
+ * A list of counts (docs/reference/activity_tags_design.md, "A word index" and
+ * decision 9): each word form as written, with its phrases, contracts and
+ * years. The system joins nothing. A person states that forms are one word
+ * (listed under one of them) or different words, and what a word means; each
+ * statement is signed with initials and can be undone. The address holds the
+ * state: /reference/activity?view=words, plus ?word= (the open word),
+ * ?forms=all (its forms together), ?review=forms (the worklist), ?wq= (the
+ * search), ?sort=name and ?connecting=1. */
+const WORDS_FLAG = "reference-words";
+const TAGS_FLAG = "reference-tags";
+const PHRASES_SHOWN = 100;
+
+function wordsPath(
+  opts: {
+    word?: string | null;
+    together?: boolean;
+    review?: boolean;
+    q?: string;
+    sort?: string;
+    connecting?: boolean;
+  } = {},
+): string {
+  const query = new URLSearchParams({ view: "words" });
+  if (opts.review) query.set("review", "forms");
+  if (opts.word && !opts.review) query.set("word", opts.word);
+  if (opts.word && opts.together && !opts.review) query.set("forms", "all");
+  if (opts.q) query.set("wq", opts.q);
+  if (opts.sort === "name") query.set("sort", "name");
+  if (opts.connecting) query.set("connecting", "1");
+  return `/reference/activity?${query.toString()}`;
+}
+
+const VIA_LABEL = { spelling: "from the spelling list", number: "from the singular and plural list" } as const;
+
+/** "In 66 phrases, on 195 contracts registered from 1633 to 1659." */
+function wordSentence(d: ReferenceWordResponse["shown"]): string {
+  const years =
+    d.first_year === null
+      ? ""
+      : d.first_year === d.last_year
+        ? ` registered in ${d.first_year}`
+        : ` registered from ${d.first_year} to ${d.last_year}`;
+  const undated = d.undated > 0 && d.first_year !== null ? `; ${d.undated.toLocaleString()} undated` : "";
+  return `In ${fmtPhrases(d.phrases)}, on ${fmtContracts(d.contracts)}${years}${undated}.`;
+}
+
+/** A phrase with every occurrence of the given forms marked. A word is an
+ *  unbroken run of letters, compared without regard to capitals, as the
+ *  server counts it. */
+function MarkedPhrase({ text, words }: { text: string; words: string[] }) {
+  const parts = text.split(/(\p{L}+)/u);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 && words.includes(part.toLowerCase()) ? (
+          <mark key={i} className="ref-word-hit">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+function useReferenceWords(active: boolean) {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const review = active && searchParams.get("review") === "forms";
+  const word = active && !review ? (searchParams.get("word") ?? "").toLowerCase() || null : null;
+  const together = word !== null && searchParams.get("forms") === "all";
+  const sort = searchParams.get("sort") === "name" ? "name" : "usage";
+  const connecting = searchParams.get("connecting") === "1";
+  const urlQ = active ? (searchParams.get("wq") ?? "") : "";
+  const [search, setSearch] = useState(urlQ);
+  const writtenQ = useRef(urlQ);
+  useEffect(() => {
+    if (urlQ !== writtenQ.current) {
+      writtenQ.current = urlQ;
+      setSearch(urlQ);
+    }
+  }, [urlQ]);
+  const [list, setList] = useState<ReferenceWordsResponse | null>(null);
+  const [words, setWords] = useState<ReferenceWord[]>([]);
+  const [error, setError] = useState("");
+  const [detail, setDetail] = useState<ReferenceWordResponse | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  // Statements are signed with initials, the same ones Review duplicates keeps.
+  const [reviewer, setReviewer] = useState(() => localStorage.getItem("floracco_reviewer") ?? "");
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [stated, setStated] = useState(0); // counts saved statements; the worklist reloads on it
+  const beginList = useLatest();
+  const beginDetail = useLatest();
+  const place = useRef({ word, together, review });
+  place.current = { word, together, review };
+
+  const runList = useCallback(
+    (q: string, s: string, conn: boolean, offset: number, upTo = 0) => {
+      const fresh = beginList();
+      // After a statement the rail is read again as far as it had been loaded.
+      loadReferenceWords("activity", { q, sort: s, connecting: conn, offset, limit: upTo || undefined })
+        .then((res) => {
+          if (!fresh()) return;
+          setList(res);
+          setWords((prev) => (offset > 0 ? [...prev, ...res.words] : res.words));
+          setError("");
+        })
+        .catch((err: Error) => fresh() && setError(err.message));
+    },
+    [beginList],
+  );
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(() => {
+      runList(search, sort, connecting, 0);
+      if (search !== writtenQ.current) {
+        writtenQ.current = search;
+        navigate(wordsPath({ ...place.current, q: search, sort, connecting }), { replace: true });
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+    // the address is written from place.current; opening a word must not re-run the list
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, search, sort, connecting, runList]);
+
+  const shownWord = useRef<string | null>(null);
+  useEffect(() => {
+    setNotFound(false);
+    setDetailFailed(false);
+    // never show word A's numbers under word B; a reload of the same word keeps the page still
+    if (shownWord.current !== `${word}|${together}`) setDetail(null);
+    shownWord.current = `${word}|${together}`;
+    if (!active || !word) {
+      beginDetail();
+      setDetail(null);
+      return;
+    }
+    const fresh = beginDetail();
+    loadReferenceWord("activity", word, together)
+      .then((d) => fresh() && setDetail(d))
+      .catch((err: Error & { status?: number }) => {
+        if (!fresh()) return;
+        setDetail(null);
+        if (err.status === 404) setNotFound(true);
+        else setDetailFailed(true);
+      });
+  }, [active, word, together, beginDetail, retry]);
+
+  const filters = { q: search, sort, connecting };
+  /** Run one signed statement, then read the list, the open word and the worklist again. */
+  const act = async (statement: (initials: string) => Promise<unknown>): Promise<boolean> => {
+    const initials = reviewer.trim();
+    if (!initials) {
+      setActionError("Enter your initials first.");
+      return false;
+    }
+    localStorage.setItem("floracco_reviewer", initials);
+    setBusy(true);
+    try {
+      await statement(initials);
+      setActionError("");
+      setStated((n) => n + 1);
+      setRetry((n) => n + 1);
+      runList(search, sort, connecting, 0, Math.min(300, Math.max(60, words.length)));
+      return true;
+    } catch (e) {
+      setActionError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return {
+    word,
+    together,
+    review,
+    sort,
+    connecting,
+    search,
+    setSearch,
+    list,
+    words,
+    error,
+    detail,
+    notFound,
+    detailFailed,
+    reviewer,
+    setReviewer,
+    busy,
+    actionError,
+    stated,
+    act,
+    retryDetail: () => setRetry((n) => n + 1),
+    loadMore: () => runList(search, sort, connecting, words.length),
+    openWord: (w: string, allForms = false) => {
+      if (w !== word || allForms !== together || review) navigate(wordsPath({ ...filters, word: w, together: allForms }));
+    },
+    openReview: () => {
+      if (!review) navigate(wordsPath({ ...filters, review: true }));
+    },
+    showAll: () => navigate(wordsPath({ sort, connecting })),
+    setSort: (value: string) =>
+      navigate(wordsPath({ ...filters, word, together, review, sort: value }), { replace: true }),
+    setConnecting: (value: boolean) =>
+      navigate(wordsPath({ ...filters, word, together, review, connecting: value }), { replace: true }),
+  };
+}
+
+type WordsState = ReturnType<typeof useReferenceWords>;
+
+/** The rail's controls in Words: search, sort, the connecting-words switch. */
+function WordsControls({ w }: { w: WordsState }) {
+  const open = w.list ? w.list.to_confirm.spelling + w.list.to_confirm.number : 0;
+  return (
+    <>
+      <input
+        className="db-search"
+        type="search"
+        placeholder="Search words…"
+        value={w.search}
+        onChange={(event) => w.setSearch(event.target.value)}
+      />
+      <div className="db-controls">
+        <label className="db-sort">
+          <span className="db-sort-label">Sort</span>
+          <select value={w.sort} onChange={(event) => w.setSort(event.target.value)}>
+            <option value="usage">Most used</option>
+            <option value="name">A–Z</option>
+          </select>
+        </label>
+        <label className="db-show-hidden" title="Also list di, e, del and the other connecting words">
+          <input type="checkbox" checked={w.connecting} onChange={(e) => w.setConnecting(e.target.checked)} />
+          Connecting words
+        </label>
+      </div>
+      <p className={w.error ? "db-count error-text" : "db-count muted"}>
+        {w.error
+          ? w.error
+          : w.list
+            ? w.list.total === 0
+              ? "No words"
+              : `Showing 1–${w.words.length.toLocaleString()} of ${w.list.total.toLocaleString()}`
+            : "Loading…"}
+      </p>
+      {w.list && (
+        <button
+          type="button"
+          className={w.review ? "ref-word-review is-active" : "ref-word-review"}
+          onClick={w.openReview}
+        >
+          Forms of one word
+          <span className="ref-word-review-count">{open > 0 ? `${open.toLocaleString()} to confirm` : "all decided"}</span>
+        </button>
+      )}
+    </>
+  );
+}
+
+function WordsList({ w }: { w: WordsState }) {
+  return (
+    <ul className="db-results">
+      {w.words.map((item) => {
+        const forms = item.forms ?? [];
+        const stated = forms.length > 0;
+        const active = w.word === item.word && (!stated || w.together);
+        return (
+          <li key={item.word}>
+            <button
+              type="button"
+              className={active ? "db-result is-active" : "db-result"}
+              onClick={() => w.openWord(item.word, stated)}
+            >
+              <span className="db-result-title">
+                {item.value}
+                {stated && <span className="ref-word-count">{forms.length} forms</span>}
+              </span>
+              <span className="db-result-meta muted">
+                {fmtContracts(item.contracts)} · {fmtPhrases(item.phrases)}
+                {item.notes ? ` · ${item.notes} note${item.notes === 1 ? "" : "s"}` : ""}
+              </span>
+            </button>
+            {stated && (
+              <ul className="ref-word-forms">
+                {forms.map((form) => (
+                  <li key={form.word}>
+                    <button
+                      type="button"
+                      className={w.word === form.word && !w.together ? "ref-word-form is-active" : "ref-word-form"}
+                      onClick={() => w.openWord(form.word)}
+                    >
+                      <span className="ref-word-form-value">{form.value}</span>
+                      <span className="ref-word-form-count">{form.contracts.toLocaleString()}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+      {w.list && w.words.length > 0 && w.words.length < w.list.total && (
+        <li className="db-load-more">
+          <button type="button" className="db-load-more-btn" onClick={w.loadMore}>
+            Load more{" "}
+            <span className="db-load-more-count">({(w.list.total - w.words.length).toLocaleString()} more)</span>
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/** The initials a statement is signed with; kept on this computer. */
+function WordSigner({ w }: { w: WordsState }) {
+  return (
+    <>
+      <label className="ref-reviewer">
+        <span className="db-sort-label">Your initials, needed before stating</span>
+        <input type="text" placeholder="initials" value={w.reviewer} onChange={(e) => w.setReviewer(e.target.value)} />
+      </label>
+      {w.actionError && <p className="error-text">{w.actionError}</p>}
+    </>
+  );
+}
+
+/** The worklist: forms that may be one word, on two lists. The lists propose;
+ *  a person states "one word" (listed under the form picked) or "different
+ *  words". Every statement is listed below with who made it, and can be undone. */
+function WordFormsWorklist({ w }: { w: WordsState }) {
+  const [data, setData] = useState<ReferenceWordFormsResponse | null>(null);
+  const [error, setError] = useState("");
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const begin = useLatest();
+  const reload = useCallback(() => {
+    const fresh = begin();
+    loadReferenceWordForms("activity")
+      .then((res) => {
+        if (!fresh()) return;
+        setData(res);
+        setError("");
+      })
+      .catch((e: Error) => fresh() && setError(e.message));
+  }, [begin]);
+  useEffect(() => reload(), [reload, w.stated]);
+  const signed = w.reviewer.trim() !== "";
+
+  const renderCandidate = (candidate: ReferenceWordCandidate, via: "spelling" | "number") => {
+    const head = picked[candidate.key] ?? candidate.forms[0].word;
+    const forms = candidate.forms.map((f) => f.word);
+    return (
+      <li key={candidate.key} className="ref-fam">
+        <div className="ref-fam-terms">
+          {candidate.forms.map((form) => (
+            <button
+              key={form.word}
+              type="button"
+              className={form.word === head ? "ref-fam-term is-canon" : "ref-fam-term"}
+              title={form.word === head ? "The form the word will be listed under" : "List the word under this form"}
+              onClick={() => setPicked((p) => ({ ...p, [candidate.key]: form.word }))}
+            >
+              <span className="ref-fam-value">{form.value}</span>
+              <span className="ref-fam-count muted">
+                {fmtContracts(form.contracts)}
+                {form.first_year !== null ? ` · ${fmtYears(form.first_year, form.last_year)}` : ""}
+              </span>
+              {form.word === head && <span className="ref-fam-badge">listed under</span>}
+            </button>
+          ))}
+          <p className="ref-word-see muted">
+            Phrases of{" "}
+            {candidate.forms.map((form, i) => (
+              <span key={form.word}>
+                <button type="button" className="link-like" onClick={() => w.openWord(form.word)}>
+                  {form.value}
+                </button>
+                {i < candidate.forms.length - 1 ? ", " : ""}
+              </span>
+            ))}
+          </p>
+        </div>
+        <div className="ref-fam-actions">
+          <button
+            type="button"
+            className="pill-button is-primary"
+            disabled={w.busy || !signed}
+            title={signed ? undefined : "Type your initials above first"}
+            onClick={() =>
+              w.act((reviewer) => decideReferenceWordForms("activity", { reviewer, rel: "form_of", forms, head, via }))
+            }
+          >
+            One word
+          </button>
+          <button
+            type="button"
+            className="pill-button"
+            disabled={w.busy || !signed}
+            title={signed ? "They will not be suggested again." : "Type your initials above first"}
+            onClick={() =>
+              w.act((reviewer) => decideReferenceWordForms("activity", { reviewer, rel: "not_a_form_of", forms, via }))
+            }
+          >
+            Different words
+          </button>
+        </div>
+      </li>
+    );
+  };
+
+  return (
+    <div className="ref-dupes">
+      <p className="eyebrow">Words</p>
+      <h2>Forms of one word</h2>
+      <p className="muted ref-note">
+        Forms that may be one word: its spellings, its singular and plural. Pick the form the word is listed under,
+        then state it. Each form keeps its own counts and years.
+      </p>
+      <WordSigner w={w} />
+      {error && <p className="error-text">{error}</p>}
+      {!data ? (
+        error ? (
+          <p>
+            <button type="button" className="link-like" onClick={reload}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <p className="muted">Loading…</p>
+        )
+      ) : (
+        <>
+          <p className="ref-block-label">Possible spellings ({data.spelling.length})</p>
+          {data.spelling.length === 0 ? (
+            <p className="muted ref-note">All decided.</p>
+          ) : (
+            <ul className="ref-fam-list">{data.spelling.map((c) => renderCandidate(c, "spelling"))}</ul>
+          )}
+          <p className="ref-block-label">Possible singular and plural ({data.number.length})</p>
+          {data.number.length === 0 ? (
+            <p className="muted ref-note">All decided.</p>
+          ) : (
+            <ul className="ref-fam-list">{data.number.map((c) => renderCandidate(c, "number"))}</ul>
+          )}
+          {data.statements.length > 0 && (
+            <>
+              <p className="ref-block-label">Stated ({data.statements.length})</p>
+              <ul className="ref-link-list">
+                {data.statements.map((st) => (
+                  <li key={st.link_id} className="ref-link">
+                    <span className="ref-link-text">
+                      <span className="ref-fam-value">{st.form.value}</span>
+                      <span className="ref-link-rel">{st.rel === "form_of" ? "→" : "≠"}</span>
+                      <span className="ref-fam-value">{st.head.value}</span>
+                      <span className="muted ref-link-by">
+                        {st.created_by}, {fmtDay(st.created_at)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="link-like"
+                      disabled={w.busy}
+                      onClick={() => w.act((reviewer) => revokeReferenceWordLink(st.link_id, { reviewer }))}
+                    >
+                      Undo
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A word's notes: what it means, in a person's words, with a reference. A
+ *  note is withdrawn, never rewritten. */
+function WordNotes({ w, detail }: { w: WordsState; detail: ReferenceWordResponse }) {
+  const [meaning, setMeaning] = useState("");
+  const [reference, setReference] = useState("");
+  useEffect(() => {
+    setMeaning("");
+    setReference("");
+  }, [detail.word]);
+  const signed = w.reviewer.trim() !== "";
+  const save = async () => {
+    const saved = await w.act((reviewer) =>
+      addReferenceWordNote("activity", { reviewer, form: detail.word, meaning, reference }),
+    );
+    if (saved) {
+      setMeaning("");
+      setReference("");
+    }
+  };
+  return (
+    <div className="ref-term-block">
+      <p className="ref-block-label">
+        What this word means{detail.notes.length ? ` (${detail.notes.length})` : ""}
+      </p>
+      {detail.notes.map((note) => (
+        <div key={note.note_id} className="ref-word-note">
+          <p className="ref-word-note-text">{note.meaning}</p>
+          <p className="muted ref-word-note-by">
+            {note.reference ? `${note.reference} · ` : ""}
+            {note.created_by}, {fmtDay(note.created_at)}
+            {note.form !== detail.word ? ` · written at ${note.form}` : ""}{" "}
+            <button
+              type="button"
+              className="link-like"
+              disabled={w.busy || !signed}
+              title={signed ? undefined : "Type your initials first"}
+              onClick={() => w.act((reviewer) => revokeReferenceWordNote(note.note_id, { reviewer }))}
+            >
+              Withdraw
+            </button>
+          </p>
+        </div>
+      ))}
+      <div className="ref-word-note-form">
+        <textarea
+          rows={2}
+          placeholder="This word means…"
+          value={meaning}
+          maxLength={2000}
+          onChange={(e) => setMeaning(e.target.value)}
+        />
+        <div className="ref-word-note-row">
+          <label>
+            <span className="db-sort-label">Reference</span>
+            <input
+              type="text"
+              placeholder="Edler 1934, p. 271"
+              value={reference}
+              maxLength={200}
+              onChange={(e) => setReference(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="pill-button is-primary"
+            disabled={w.busy || !signed || !meaning.trim()}
+            title={signed ? undefined : "Type your initials first"}
+            onClick={save}
+          >
+            Save note
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The forms a person has stated to be one word, each with its own numbers,
+ *  who stated it and Undo; and a way to state one by hand. */
+function WordForms({ w, detail }: { w: WordsState; detail: ReferenceWordResponse }) {
+  const [other, setOther] = useState("");
+  useEffect(() => setOther(""), [detail.word]);
+  const signed = w.reviewer.trim() !== "";
+  const own = detail.forms.find((f) => f.word === detail.word);
+  const pointsElsewhere = Boolean(own?.statement);
+  const state = async () => {
+    const head = other.trim().toLowerCase();
+    const saved = await w.act((reviewer) =>
+      decideReferenceWordForms("activity", { reviewer, rel: "form_of", forms: [detail.word, head], head, via: null }),
+    );
+    if (saved) setOther("");
+  };
+  return (
+    <div className="ref-term-block">
+      <p className="ref-block-label">
+        Forms of one word{detail.forms.length ? ` (${detail.forms.length})` : ""}
+      </p>
+      {detail.forms.length > 0 && detail.forms_together && (
+        <table className="ref-word-table">
+          <thead>
+            <tr>
+              <th>Form</th>
+              <th className="is-num">Contracts</th>
+              <th className="is-num">Phrases</th>
+              <th>Years</th>
+              <th>Stated</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.forms.map((form) => (
+              <tr key={form.word} className={form.word === detail.word && !detail.together ? "is-open" : undefined}>
+                <td>
+                  <button type="button" className="link-like" onClick={() => w.openWord(form.word)}>
+                    {form.value}
+                  </button>
+                </td>
+                <td className="is-num">{form.contracts.toLocaleString()}</td>
+                <td className="is-num">{form.phrases.toLocaleString()}</td>
+                <td>{fmtYears(form.first_year, form.last_year)}</td>
+                <td>
+                  {form.statement ? (
+                    <>
+                      <span className="muted">
+                        a form of {form.statement.head} · {form.statement.created_by}, {fmtDay(form.statement.created_at)}
+                        {form.statement.via ? ` · ${VIA_LABEL[form.statement.via]}` : ""}
+                      </span>{" "}
+                      <button
+                        type="button"
+                        className="link-like"
+                        disabled={w.busy || !signed}
+                        title={signed ? undefined : "Type your initials first"}
+                        onClick={() =>
+                          w.act((reviewer) => revokeReferenceWordLink(form.statement!.link_id, { reviewer }))
+                        }
+                      >
+                        Undo
+                      </button>
+                    </>
+                  ) : (
+                    <span className="muted">the word is listed under this form</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className={detail.together ? "is-open" : undefined}>
+              <td>
+                <button type="button" className="link-like" onClick={() => w.openWord(detail.word, true)}>
+                  Together
+                </button>
+              </td>
+              <td className="is-num">{detail.forms_together.contracts.toLocaleString()}</td>
+              <td className="is-num">{detail.forms_together.phrases.toLocaleString()}</td>
+              <td>{fmtYears(detail.forms_together.first_year, detail.forms_together.last_year)}</td>
+              <td />
+            </tr>
+          </tfoot>
+        </table>
+      )}
+      {detail.different.map((d) => (
+        <p key={d.link_id} className="ref-word-different">
+          <span className="ref-fam-value">{detail.value}</span>
+          <span className="ref-link-rel">≠</span>
+          <button type="button" className="link-like" onClick={() => w.openWord(d.other)}>
+            {d.other}
+          </button>
+          <span className="muted ref-link-by">
+            different words · {d.created_by}, {fmtDay(d.created_at)}
+          </span>{" "}
+          <button
+            type="button"
+            className="link-like"
+            disabled={w.busy || !signed}
+            title={signed ? undefined : "Type your initials first"}
+            onClick={() => w.act((reviewer) => revokeReferenceWordLink(d.link_id, { reviewer }))}
+          >
+            Undo
+          </button>
+        </p>
+      ))}
+      {!pointsElsewhere && (
+        <div className="ref-word-hand">
+          <label>
+            <span className="db-sort-label">“{detail.value}” is a form of</span>
+            <input
+              type="text"
+              placeholder="another form in the list"
+              value={other}
+              onChange={(e) => setOther(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && signed && other.trim()) void state();
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            className="pill-button"
+            disabled={w.busy || !signed || !other.trim()}
+            title={signed ? undefined : "Type your initials first"}
+            onClick={state}
+          >
+            State
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The right-hand side in Words: the overview, the worklist, or one word. */
+function WordsPane({ w, openPhrase }: { w: WordsState; openPhrase: (id: number) => void }) {
+  const [allPhrases, setAllPhrases] = useState(false);
+  useEffect(() => setAllPhrases(false), [w.word, w.together]);
+  const { list, detail } = w;
+
+  if (w.review) return <WordFormsWorklist w={w} />;
+
+  if (!w.word) {
+    const open = list ? list.to_confirm.spelling + list.to_confirm.number : 0;
+    return (
+      <div className="ref-overview">
+        <p className="eyebrow">Economic activities</p>
+        <h2>Words in the phrases</h2>
+        {list && (
+          <>
+            <p className="muted ref-note ref-words-note">
+              The {list.phrases_total.toLocaleString()} phrases in use on {fmtContracts(list.contracts_total)}, read
+              word by word: {list.forms_total.toLocaleString()} word forms,{" "}
+              {list.single_phrase_total.toLocaleString()} of them in a single phrase. A form is listed as written, so
+              each spelling and each plural has a line of its own until someone states that they are one word. A
+              contract counts once under every word of its phrase.
+            </p>
+            <p className="muted ref-note ref-words-note">
+              {list.connecting_words.length} connecting words are listed when Connecting words is ticked:{" "}
+              <span className="ref-words-connecting">{list.connecting_words.join(", ")}</span>.
+            </p>
+            <p className="muted ref-note">
+              {list.stated_words.toLocaleString()} word{list.stated_words === 1 ? " has" : "s have"} several forms
+              stated, and {list.notes_total.toLocaleString()} note{list.notes_total === 1 ? " is" : "s are"} written.{" "}
+              <button type="button" className="link-like" onClick={w.openReview}>
+                {open > 0
+                  ? `Forms to confirm: ${list.to_confirm.spelling} possible spellings, ${list.to_confirm.number} possible singular and plural →`
+                  : "Forms of one word →"}
+              </button>
+            </p>
+            <p className="ref-block-label">Most used words, by contracts</p>
+            {list.top.length > 0 ? (
+              <UsageBars
+                top={list.top.map((t) => ({ value: t.value, count: t.count }))}
+                onPick={(value) => {
+                  const line = list.top.find((t) => t.value === value);
+                  if (line) w.openWord(line.word, w.words.some((x) => x.word === line.word && (x.forms ?? []).length > 0));
+                }}
+              />
+            ) : (
+              <p className="muted">No words to chart.</p>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (w.notFound) {
+    return (
+      <div className="ref-term">
+        <p className="eyebrow">Word</p>
+        <h2>In no phrase in use</h2>
+        <p className="muted ref-note">No phrase in use contains “{w.word}” as a word.</p>
+        <button type="button" className="link-like" onClick={w.showAll}>
+          Show all words
+        </button>
+      </div>
+    );
+  }
+
+  const phrases = detail ? (allPhrases ? detail.phrase_list : detail.phrase_list.slice(0, PHRASES_SHOWN)) : [];
+  const headValue = detail?.forms.find((f) => f.word === detail.head)?.value ?? detail?.head ?? "";
+  return (
+    <div className="ref-term">
+      <div className="page-head">
+        <div>
+          <p className="eyebrow">{detail?.together ? "Word · its forms together" : "Word · as written"}</p>
+          <h2 className="ref-term-value">{detail ? (detail.together ? headValue : detail.value) : w.word}</h2>
+        </div>
+        <CopyLinkButton path={wordsPath({ word: w.word, together: w.together })} title="Copy a link to this word" />
+      </div>
+      {detail && <p className="muted ref-term-meta">{wordSentence(detail.shown)}</p>}
+      {detail && detail.forms.length > 0 && (
+        <div className="db-tabs ref-word-switch">
+          <button
+            type="button"
+            className={detail.together ? "db-tab" : "db-tab is-active"}
+            onClick={() => w.openWord(detail.word)}
+          >
+            {detail.value} alone
+          </button>
+          <button
+            type="button"
+            className={detail.together ? "db-tab is-active" : "db-tab"}
+            onClick={() => w.openWord(detail.word, true)}
+          >
+            All {detail.forms.length} forms together
+          </button>
+        </div>
+      )}
+
+      {detail && detail.by_decade.length > 0 && (
+        <div className="ref-term-block">
+          <p className="ref-block-label">Contracts by decade</p>
+          <DecadeBars data={detail.by_decade} />
+        </div>
+      )}
+
+      {detail && (
+        <>
+          <WordSigner w={w} />
+          <WordForms w={w} detail={detail} />
+          <WordNotes w={w} detail={detail} />
+        </>
+      )}
+
+      <div className="ref-term-block">
+        <p className="ref-block-label">
+          {detail?.together ? "Phrases with any of these forms" : "Phrases with this word"}
+          {detail ? ` (${detail.shown.phrases.toLocaleString()})` : ""}
+        </p>
+        {detail ? (
+          <ul className="ref-records">
+            {phrases.map((p) => (
+              <li key={p.id}>
+                <button type="button" className="db-result" onClick={() => openPhrase(p.id)}>
+                  <span className="db-result-title">
+                    <MarkedPhrase text={p.value} words={detail.matched} />
+                  </span>
+                  <span className="db-result-meta muted">{fmtContracts(p.count)}</span>
+                </button>
+              </li>
+            ))}
+            {detail.phrase_list.length > phrases.length && (
+              <li className="db-load-more">
+                <button type="button" className="db-load-more-btn" onClick={() => setAllPhrases(true)}>
+                  Show all{" "}
+                  <span className="db-load-more-count">
+                    ({(detail.phrase_list.length - phrases.length).toLocaleString()} more)
+                  </span>
+                </button>
+              </li>
+            )}
+          </ul>
+        ) : (
+          <p className="muted">
+            {w.detailFailed ? (
+              <>
+                The phrases for this word did not load.{" "}
+                <button type="button" className="link-like" onClick={w.retryDetail}>
+                  Try again
+                </button>
+              </>
+            ) : (
+              "Loading…"
+            )}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function Reference() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -509,8 +1374,20 @@ export default function Reference() {
   const termParam = unknownKind ? null : (params.termId ?? null);
   const termId = termParam !== null && /^\d+$/.test(termParam) ? Number(termParam) : null;
   const view = searchParams.get("view");
-  const mode: "browse" | "dupes" | "map" =
-    view === "duplicates" ? "dupes" : view === "map" && kind === "place" ? "map" : "browse";
+  const wordsOffered = !isToolHidden(WORDS_FLAG);
+  const tagsOffered = !isToolHidden(TAGS_FLAG);
+  const mode: "browse" | "dupes" | "map" | "words" | "tags" =
+    view === "duplicates"
+      ? "dupes"
+      : view === "map" && kind === "place"
+        ? "map"
+        : view === "words" && kind === "activity" && wordsOffered && !unknownKind
+          ? "words"
+          : view === "tags" && kind === "activity" && tagsOffered && !unknownKind
+            ? "tags"
+            : "browse";
+  const words = useReferenceWords(mode === "words");
+  const tags = useReferenceTags(mode === "tags");
   const sort = searchParams.get("sort") === "name" ? "name" : "usage";
   const orphansOnly = searchParams.get("unused") === "1";
   const urlQ = searchParams.get("q") ?? "";
@@ -530,7 +1407,10 @@ export default function Reference() {
   const list = rawList?.kind === kind ? rawList : null;
   const terms = list ? rawTerms : [];
   // The page's current place, for the search timer and the Browse tab.
-  const live = useRef({ mode: "browse" as "browse" | "dupes" | "map", termId: null as number | null });
+  const live = useRef({
+    mode: "browse" as "browse" | "dupes" | "map" | "words" | "tags",
+    termId: null as number | null,
+  });
   const lastBrowse = useRef<{ kind: ReferenceKind; path: string } | null>(null);
   const [detail, setDetail] = useState<ReferenceRecordsResponse | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -564,7 +1444,8 @@ export default function Reference() {
     window.clearTimeout(debounce.current);
     debounce.current = window.setTimeout(() => {
       runList(kind, search, sort, orphansOnly, 0);
-      if (search !== writtenQ.current) {
+      // Words and Tags keep their own searches; this one is written once Browse is back.
+      if (search !== writtenQ.current && live.current.mode !== "words" && live.current.mode !== "tags") {
         // Where the page is now (a click may have moved it since the typing began).
         const { mode: nowMode, termId: nowTerm } = live.current;
         writtenQ.current = search;
@@ -646,8 +1527,16 @@ export default function Reference() {
       }),
     );
   };
-  const setMode = (m: "browse" | "dupes" | "map") => {
+  const setMode = (m: "browse" | "dupes" | "map" | "words" | "tags") => {
     if (m === mode) return;
+    if (m === "words") {
+      navigate(wordsPath({ sort }));
+      return;
+    }
+    if (m === "tags") {
+      navigate(tagsPath());
+      return;
+    }
     if (m === "browse") {
       // back to the list as it was: its search, sort, filter and open term
       const back = lastBrowse.current;
@@ -703,7 +1592,27 @@ export default function Reference() {
                 Map
               </button>
             )}
+            {kind === "activity" && wordsOffered && (
+              <button
+                type="button"
+                className={mode === "words" ? "db-tab is-active" : "db-tab"}
+                onClick={() => setMode("words")}
+              >
+                Words
+              </button>
+            )}
+            {kind === "activity" && tagsOffered && (
+              <button
+                type="button"
+                className={mode === "tags" ? "db-tab is-active" : "db-tab"}
+                onClick={() => setMode("tags")}
+              >
+                Tags
+              </button>
+            )}
           </div>
+
+          {mode === "words" && <WordsControls w={words} />}
 
           {mode === "browse" && (
           <input
@@ -795,11 +1704,17 @@ export default function Reference() {
           )}
         </ul>
         )}
+        {mode === "words" && <WordsList w={words} />}
+        {mode === "tags" && <TagsRail t={tags} />}
       </aside>
 
       <section className="db-detail">
         {mode === "map" ? (
           <PlaceMap onPick={(p) => navigate(referencePath("place", p.id))} />
+        ) : mode === "words" ? (
+          <WordsPane w={words} openPhrase={(id) => navigate(referencePath("activity", id))} />
+        ) : mode === "tags" ? (
+          <TagsPane t={tags} openPhrase={(id) => navigate(referencePath("activity", id))} />
         ) : mode === "dupes" ? (
           <DuplicatesView kind={kind} label={vocab.label} />
         ) : unknownKind ? (
