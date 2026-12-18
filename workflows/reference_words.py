@@ -61,6 +61,44 @@ def is_connecting(word: str) -> bool:
     return word_key(word) in CONNECTING_WORDS
 
 
+# The two words that open most phrases as the register's formula, in every
+# spelling and number that occurs: *negozio* and *esercizio*. A fixed list, named
+# on the page. It only decides which phrases a worklist can show on one line when
+# a person asks for the opening word to be set aside; nothing is changed, joined
+# or stated by it (docs/reference/activity_tags_design.md, "What the printed
+# sources add": the opening word follows the date of the register).
+OPENING_FORMS: dict[str, frozenset[str]] = {
+    "negozio": frozenset("negozio negotio negozzio negozi negozzi negotii negotij".split()),
+    "esercizio": frozenset("esercizio esercitio exercitio esercizi".split()),
+}
+OPENING_WORDS: frozenset[str] = frozenset().union(*OPENING_FORMS.values())
+
+
+def after_opening(text: Any) -> tuple[str, int]:
+    """What a phrase reads once its opening word is set aside, and where that
+    begins in the text.
+
+    The opening is the leading run of ``OPENING_WORDS`` with the connecting words
+    between and right after them (*negozio di*, *esercizio del*, *negozio e*).
+    What follows is returned as its words in lower case, joined by one space, so
+    *negozio di merciaio* and *esercizio del merciaio* both give ``merciaio``. A
+    phrase that opens with any other word is returned whole, from 0: *arte di
+    seta* gives ``arte di seta``, the same as *negozio d'arte di seta*. A phrase
+    that is nothing but its opening gives an empty string."""
+    text = str(text or "")
+    found = list(_WORD.finditer(text))
+    at, opened = 0, False
+    while at < len(found):
+        word = found[at].group().lower()
+        if word in OPENING_WORDS:
+            opened = True
+        elif not (opened and word in CONNECTING_WORDS):
+            break
+        at += 1
+    rest = found[at:] if opened else found
+    return " ".join(m.group().lower() for m in rest), (rest[0].start() if rest else len(text))
+
+
 def word_index(phrases: dict[int, str], contract_years: dict[int, Iterable[int | None]]) -> dict[str, dict[str, Any]]:
     """Every word form of the phrases in use, with its counts.
 
@@ -115,6 +153,61 @@ def word_index(phrases: dict[int, str], contract_years: dict[int, Iterable[int |
         # the most used way of writing it; the lower-case one when two tie
         index[form]["value"] = min(counter, key=lambda w: (-counter[w], w != form, w))
     return index
+
+
+def opening_by_period(
+    phrases: dict[int, str], contract_years: dict[int, Iterable[int | None]], span: int = 25,
+) -> dict[str, Any]:
+    """The word that opens a phrase, by the year its contract was registered:
+    per ``span`` of years, the contracts with a phrase and how many of those
+    phrases open with *negozio* and with *esercizio* (any form in
+    ``OPENING_FORMS``). A contract counts once, under the first word of its
+    phrase. Contracts without a year are counted apart."""
+    family = {form: name for name, forms in OPENING_FORMS.items() for form in forms}
+    periods: dict[int, dict[str, int]] = {}
+    undated = {"contracts": 0, **{name: 0 for name in OPENING_FORMS}}
+    for pid, years in contract_years.items():
+        words = words_of(phrases.get(pid, ""))
+        opens = family.get(words[0]) if words else None
+        for year in years:
+            row = undated if year is None else periods.setdefault(
+                year // span * span, {"contracts": 0, **{name: 0 for name in OPENING_FORMS}}
+            )
+            row["contracts"] += 1
+            if opens:
+                row[opens] += 1
+    return {
+        "span": span,
+        "periods": [{"from": start, "to": start + span - 1, **periods[start]} for start in sorted(periods)],
+        "undated": undated,
+    }
+
+
+def beside(
+    index: dict[str, dict[str, Any]], phrases: dict[int, str], contract_years: dict[int, Iterable[int | None]],
+    forms: Iterable[str],
+) -> list[dict[str, Any]]:
+    """The words that share a phrase with a word (given as its forms): for each,
+    in how many phrases and on how many contracts the two stand together, most
+    contracts first. The word's own forms, the connecting words and the opening
+    words (``OPENING_WORDS``) are left out. It is counting: a reader holds a
+    dictionary's sense of a word against the company the word keeps here."""
+    own = set(forms)
+    held = sorted({pid for form in own for pid in index.get(form, {}).get("phrase_ids", ())})
+    shared: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for pid in held:
+        contracts = len(list(contract_years.get(pid, ())))
+        for word in set(words_of(phrases.get(pid, ""))) - own:
+            if word in CONNECTING_WORDS or word in OPENING_WORDS:
+                continue
+            shared[word][0] += 1
+            shared[word][1] += contracts
+    rows = [
+        {"word": word, "value": index[word]["value"] if word in index else word, "phrases": n, "contracts": c}
+        for word, (n, c) in shared.items()
+    ]
+    rows.sort(key=lambda r: (-r["contracts"], -r["phrases"], r["word"]))
+    return rows
 
 
 def combined(index: dict[str, dict[str, Any]], forms: Iterable[str], contract_years: dict[int, Iterable[int | None]]) -> dict[str, Any]:

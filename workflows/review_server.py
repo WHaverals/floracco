@@ -83,6 +83,10 @@ CANDIDATE_DISMISSALS_PATH = CORRECTIONS_DIR / "correction_candidate_dismissals.j
 FLAG_DISMISSALS_PATH = CORRECTIONS_DIR / "flag_dismissals.jsonl"
 # Saved Find questions, per signed-in person: append-only (saved / renamed / removed).
 FIND_QUESTIONS_PATH = CORRECTIONS_DIR / "find_questions.jsonl"
+# Where our activity words stand as a headword in works printed before 1900: work,
+# page and a link to the scan, never the text (built by workflows/source_pointers.py
+# from the private sources index). Optional: without the file a word's page shows none.
+PRINTED_POINTERS_PATH = DATA_ROOT / "derived/reference/printed_pointers.json"
 DEFAULT_DB_PATH = DATA_ROOT / "sqlite/main.db"
 PERSON_CACHE_PATH = Path(
     os.getenv("FLORACCO_PERSON_CACHE_PATH") or (DATA_ROOT / "sqlite/person_cache.db")
@@ -3060,6 +3064,50 @@ def _word_statements(kind: str) -> tuple[list[dict[str, Any]], list[dict[str, An
         clog.close()
 
 
+WORD_BESIDE_SHOWN = 12
+_printed_pointers_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def printed_pointers() -> dict[str, Any]:
+    """The pointers file, read again only when it changes. No file, or one that
+    does not read, gives none."""
+    global _printed_pointers_cache
+    try:
+        stamp = PRINTED_POINTERS_PATH.stat().st_mtime
+    except OSError:
+        return {"works": {}, "words": {}}
+    if _printed_pointers_cache is None or _printed_pointers_cache[0] != stamp:
+        try:
+            loaded = json.loads(PRINTED_POINTERS_PATH.read_text(encoding="utf-8"))
+            loaded = {"works": dict(loaded.get("works") or {}), "words": dict(loaded.get("words") or {})}
+        except (OSError, ValueError, AttributeError):
+            loaded = {"works": {}, "words": {}}
+        _printed_pointers_cache = (stamp, loaded)
+    return _printed_pointers_cache[1]
+
+
+def _word_in_print(forms: list[str]) -> list[dict[str, Any]]:
+    """Where the forms of a word stand as a headword in a printed work: the
+    work, its year, the page and a link to the scan. Oldest work first; a page
+    listed for two forms is given once."""
+    found = printed_pointers()
+    works = found["works"]
+    out, seen = [], set()
+    for form in forms:
+        for ptr in found["words"].get(form, []):
+            work = works.get(ptr.get("work"))
+            if not work or (ptr["work"], ptr.get("page"), ptr.get("headword")) in seen:
+                continue
+            seen.add((ptr["work"], ptr.get("page"), ptr.get("headword")))
+            out.append({
+                "work": ptr["work"], "cite": work.get("cite") or ptr["work"], "author": work.get("author"),
+                "title": work.get("title"), "year": work.get("year"), "page": ptr.get("page"),
+                "headword": ptr.get("headword"), "url": ptr.get("url"),
+            })
+    out.sort(key=lambda r: (r["year"] or 9999, r["cite"], r["page"] or 0))
+    return out
+
+
 def _reference_word_row(word: str, index: dict[str, dict[str, Any]], counts: dict[str, Any] | None = None) -> dict[str, Any]:
     """One line of the list. ``counts`` replaces the form's own numbers (a word
     with several forms shows them together)."""
@@ -3158,12 +3206,88 @@ def db_reference_words(
         connection.close()
 
 
+OVERVIEW_WORDS_SHOWN = 12
+
+
+@app.get("/api/db/reference/{kind}/overview")
+def db_reference_overview(kind: str) -> dict[str, Any]:
+    """The economic activities at a glance, all of it counted: the contracts
+    with a phrase, with none, and pointing to an entry missing from the list;
+    the phrases in use, on a single contract, and how many of the most used
+    cover half of the contracts; the words used most (connecting words and the
+    opening *negozio* / *esercizio* left out); the word that opens a phrase, by
+    quarter-century; what people have stated so far (forms of one word, notes,
+    tags and the contracts they cover)."""
+    _word_kind(kind)
+    links, notes = _word_statements(kind)
+    connection = open_db()
+    try:
+        index, phrases, contract_years = _reference_word_index(connection, kind)
+        none = missing = 0
+        for row in connection.execute("SELECT economic_sector AS k FROM contract WHERE is_deleted = 0"):
+            key = row["k"]
+            if key in (None, 0, "", "0"):
+                none += 1
+            elif not str(key).strip().lstrip("-").isdigit() or int(key) not in phrases:
+                missing += 1
+    finally:
+        connection.close()
+    uses = sorted((len(years) for years in contract_years.values()), reverse=True)
+    with_phrase = sum(uses)
+    half, covered = 0, 0
+    for n in uses:
+        if covered * 2 >= with_phrase:
+            break
+        covered += n
+        half += 1
+    content = [
+        e for e in index.values() if not e["connecting"] and e["word"] not in reference_words.OPENING_WORDS
+    ]
+    content.sort(key=lambda e: (-e["contracts"], -len(e["phrase_ids"]), e["word"]))
+    answer: dict[str, Any] = {
+        "kind": kind,
+        "contracts": {"with_phrase": with_phrase, "no_activity": none, "missing_entry": missing},
+        "phrases": {
+            "in_use": len(contract_years),
+            "single_contract": sum(1 for n in uses if n == 1),
+            "half": half,
+            "unused": sum(1 for pid in phrases if pid not in contract_years),
+        },
+        "words": {
+            "forms": len(index),
+            "listed": sum(1 for e in index.values() if not e["connecting"]),
+            "top": [{"word": e["word"], "value": e["value"], "count": e["contracts"]} for e in content[:OVERVIEW_WORDS_SHOWN]],
+            "stated": len(reference_words.words(links)),
+            "notes": len(notes),
+        },
+        "opening": {
+            **reference_words.opening_by_period(phrases, contract_years),
+            "forms": {
+                name: sorted(f for f in forms if f in index) for name, forms in reference_words.OPENING_FORMS.items()
+            },
+        },
+        "tags": None,
+    }
+    if kind in REFERENCE_TAG_KINDS:
+        tagged = db_reference_tags(kind)
+        answer["tags"] = {
+            "tags": len(tagged["tags"]),
+            "contracts_tagged": tagged["coverage"]["contracts_tagged"],
+            "phrases_tagged": tagged["coverage"]["phrases_tagged"],
+            "to_look_at": sum(t["to_look_at"] for t in tagged["tags"]),
+        }
+    return answer
+
+
 @app.get("/api/db/reference/{kind}/word")
 def db_reference_word(kind: str, word: str = "", together: bool = False) -> dict[str, Any]:
     """One word form: its phrases with their contract counts and its contracts by
     decade; the word it has been stated to be a form of, with every form's own
     numbers; the notes on that word; the statements, each with who made it and
-    when. ``together`` gives the phrases and decades of all the word's forms."""
+    when. ``together`` gives the phrases and decades of all the word's forms.
+    ``beside`` lists the words that share a phrase with it, most contracts
+    first (connecting words and an opening *negozio* or *esercizio* left out);
+    ``in_print`` lists where it stands as a headword in a printed work."""
     _word_kind(kind)
     links, notes = _word_statements(kind)
     connection = open_db()
@@ -3193,9 +3317,15 @@ def db_reference_word(kind: str, word: str = "", together: bool = False) -> dict
             ({"id": pid, "value": phrases[pid], "count": len(contract_years[pid])} for pid in shown["phrase_ids"]),
             key=lambda p: (-p["count"], _lookup_norm(p["value"]), p["id"]),
         )
+        beside = reference_words.beside(index, phrases, contract_years, matched)
         return {
             "kind": kind,
             **_reference_word_row(form, index),
+            # the words that share a phrase with it (with all its forms, when shown together)
+            "beside": beside[:WORD_BESIDE_SHOWN],
+            "beside_total": len(beside),
+            # where it stands as a headword in a printed work: every form of the word
+            "in_print": _word_in_print(sorted(set(all_forms) | {form})),
             "connecting": reference_words.is_connecting(form),
             "together": bool(together and forms),
             "shown": {
@@ -3475,16 +3605,27 @@ def _signed(reviewer: str) -> str:
 TAG_VIA_LINKED = "linked spelling"
 
 
-def _tag_via(q: str, brought: list[str]) -> str:
-    """The search as it is kept with a statement: the words typed and, in
-    brackets, the forms of the same word that were brought along."""
+# Kept at the end of a search that was run with the opening word set aside.
+TAG_VIA_OPENING = " · opening word aside"
+
+
+def _tag_via(q: str, brought: list[str], opening: bool = False) -> str:
+    """The search as it is kept with a statement: the words typed, in brackets
+    the forms of the same word that were brought along, and whether the opening
+    word was set aside."""
     typed = re.sub(r"\s+", " ", q).strip()
-    return f"{typed} (+ {', '.join(brought)})" if brought else typed
+    via = f"{typed} (+ {', '.join(brought)})" if brought else typed
+    return via + TAG_VIA_OPENING if opening else via
+
+
+def _tag_opening(via: str) -> bool:
+    """Whether a kept search was run with the opening word set aside."""
+    return via.endswith(TAG_VIA_OPENING)
 
 
 def _tag_typed(via: str) -> str:
     """The words typed, out of a search as kept with a statement."""
-    return via.split(" (+ ")[0].strip()
+    return via.removesuffix(TAG_VIA_OPENING).split(" (+ ")[0].strip()
 
 
 class _TagWork:
@@ -3514,6 +3655,8 @@ class _TagWork:
             connection.close()
         self.norm = {pid: _lookup_norm(text) for pid, text in self.phrases.items()}
         self._held: dict[int, set[str]] = {}
+        self._rest: dict[int, tuple[str, int]] = {}
+        self._same_rest: dict[str, list[int]] | None = None
         # same-as groups: phrases a person linked as one wording in two spellings
         parent: dict[int, int] = {}
 
@@ -3546,6 +3689,55 @@ class _TagWork:
     def count(self, pid: int) -> int:
         return len(self.contracts.get(pid, ()))
 
+    def rest(self, pid: int) -> tuple[str, int]:
+        """What a phrase reads after its opening word, and where that begins in its text."""
+        if pid not in self._rest:
+            self._rest[pid] = reference_words.after_opening(self.phrases[pid])
+        return self._rest[pid]
+
+    def same_rest(self, pid: int) -> list[int]:
+        """The phrases that read the same as this one once an opening *negozio*
+        or *esercizio* is set aside. A phrase that is nothing but its opening
+        has none."""
+        if self._same_rest is None:
+            self._same_rest = {}
+            for other in self.phrases:
+                key = self.rest(other)[0]
+                if key:
+                    self._same_rest.setdefault(key, []).append(other)
+        return self._same_rest.get(self.rest(pid)[0], [])
+
+    def listed(self, pid: int, unused: bool) -> bool:
+        """Whether a worklist shows this phrase: it, or a spelling a person
+        linked to it, is on a live contract, unless unused phrases were asked
+        for. It depends on the phrase alone, never on the search, so a phrase
+        is on the same line whichever phrase of that line the search found."""
+        return unused or any(self.count(m) for m in self._group.get(pid, (pid,)))
+
+    def line(self, pid: int, opening: bool, unused: bool) -> tuple[list[int], dict[int, str]]:
+        """The phrases shown on one line with this one, most contracts first,
+        and for each what brought it there: ``linked`` (a person linked it as
+        the same wording) or ``opening`` (it reads the same after the opening
+        word, listed only when a person asked for that). Both are followed to
+        the end, so a linked spelling's own look-alikes come along too."""
+        why: dict[int, str] = {}
+        found, todo = {pid}, [pid]
+        while todo:
+            at = todo.pop()
+            for other in self._group.get(at, ()):
+                if other not in found:
+                    found.add(other)
+                    why[other] = "linked"
+                    todo.append(other)
+            if not opening:
+                continue
+            for other in self.same_rest(at):
+                if other not in found and self.listed(other, unused):
+                    found.add(other)
+                    why[other] = "opening"
+                    todo.append(other)
+        return sorted(found, key=lambda m: (-self.count(m), self.norm[m], m)), why
+
     def statements(self, tag_id: str) -> list[dict[str, Any]]:
         return [_tag_statement(ln, self.phrases, self.contracts) for ln in self.links if ln["tag_id"] == tag_id]
 
@@ -3557,24 +3749,31 @@ class _TagWork:
             if ln["tag_id"] == tag_id and self.phrases.get(int(ln["term_id"])) == ln["term_text"]
         }
 
-    def phrase_row(self, pid: int, standing: dict[int, dict[str, Any]], matched: list[str] | None = None) -> dict[str, Any]:
+    def phrase_row(
+        self, pid: int, standing: dict[int, dict[str, Any]], matched: list[str] | None = None, along: str | None = None,
+    ) -> dict[str, Any]:
+        """One phrase on a line. ``along`` says what put it there when the search
+        did not find it: ``linked`` or ``opening``. ``rest_from`` is where the
+        phrase begins once its opening word is set aside (0 when it has none)."""
         ln = standing.get(pid)
         return {
             "id": pid,
             "value": self.phrases[pid],
             "count": self.count(pid),
             "matched": matched or [],
+            "along": None if matched else along,
+            "rest_from": self.rest(pid)[1],
             "statement": {
                 "link_id": ln["link_id"], "rel": ln["rel"], "created_by": ln["created_by"], "created_at": ln["created_at"],
             } if ln else None,
         }
 
-    def worklist(self, tag_id: str, q: str, unused: bool) -> dict[str, Any]:
+    def worklist(self, tag_id: str, q: str, unused: bool, opening: bool = False) -> dict[str, Any]:
         """What a search lists for a tag (see the worklist route)."""
         typed = re.sub(r"\s+", " ", q).strip()
         needle = _lookup_norm(typed)
         answer: dict[str, Any] = {
-            "q": typed, "unused": unused, "via": None, "brought": [], "lines": [],
+            "q": typed, "unused": unused, "opening": opening, "via": None, "brought": [], "lines": [],
             "undecided": {"lines": 0, "phrases": 0, "contracts": 0}, "undecided_ids": [], "stated": 0,
         }
         if not needle:
@@ -3597,14 +3796,14 @@ class _TagWork:
         standing = self.standing(tag_id)
         lines, seen = [], set()
         for pid in matched:
-            members = self.members(pid)
+            if not self.listed(pid, unused):
+                continue
+            members, why = self.line(pid, opening, unused)
             key = min(members)
             if key in seen:
                 continue
             seen.add(key)
-            rows = [self.phrase_row(m, standing, matched.get(m)) for m in members]
-            if not unused and not any(r["count"] for r in rows):
-                continue
+            rows = [self.phrase_row(m, standing, matched.get(m), why.get(m, "linked")) for m in members]
             rels = {r["statement"]["rel"] if r["statement"] else None for r in rows}
             lines.append({
                 "key": str(key),
@@ -3615,7 +3814,7 @@ class _TagWork:
         lines.sort(key=lambda ln: (-ln["contracts"], _lookup_norm(ln["phrases"][0]["value"]), ln["key"]))
         open_rows = [r for ln in lines if ln["state"] in ("undecided", "partly") for r in ln["phrases"] if not r["statement"]]
         answer.update({
-            "via": _tag_via(typed, brought),
+            "via": _tag_via(typed, brought, opening),
             "brought": brought,
             "lines": lines,
             "undecided": {
@@ -3655,8 +3854,8 @@ class _TagWork:
         )
         out = []
         for via, n in sorted(kept.items(), key=lambda kv: (-kv[1], kv[0])):
-            listed = self.worklist(tag_id, _tag_typed(via), False)
-            out.append({"via": via, "typed": _tag_typed(via), "statements": n,
+            listed = self.worklist(tag_id, _tag_typed(via), False, _tag_opening(via))
+            out.append({"via": via, "typed": _tag_typed(via), "opening": _tag_opening(via), "statements": n,
                         "undecided": listed["undecided"]["phrases"], "undecided_ids": listed["undecided_ids"]})
         return out
 
@@ -3779,7 +3978,7 @@ def db_reference_tag(tag_id: str) -> dict[str, Any]:
         "phrases": len(belongs),
         "contracts": len(set().union(*(work.contracts.get(r["term_id"], set()) for r in belongs))),
         "searches": [
-            {k: s[k] for k in ("via", "typed", "statements", "undecided")}
+            {k: s[k] for k in ("via", "typed", "opening", "statements", "undecided")}
             for s in (work.searches(tag_id) if active else [])
         ],
         "linked_statements": sum(1 for r in rows if r["via"] == TAG_VIA_LINKED and not r["needs_look"]),
@@ -3787,7 +3986,7 @@ def db_reference_tag(tag_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/db/reference/tag/{tag_id}/worklist")
-def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False) -> dict[str, Any]:
+def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False, opening: bool = False) -> dict[str, Any]:
     """The phrases a search lists, for a person to tick under this tag. Nothing
     here assigns anything.
 
@@ -3797,15 +3996,18 @@ def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False) ->
     holding one of those forms as a word are listed too, each saying which form
     matched. Phrases a person has linked as the same wording in another spelling
     are shown together as one line, also the members the search did not find,
-    so one tick can state the whole group. Unused phrases are left out unless
-    asked for. Each phrase carries its standing statement for this tag, if any;
-    one that needs a look counts as undecided."""
+    so one tick can state the whole group. With ``opening``, phrases that read
+    the same once an opening *negozio* or *esercizio* is set aside
+    (``reference_words.after_opening``) share a line too, also those the search
+    did not find; the search kept with a statement then says so. Unused phrases
+    are left out unless asked for. Each phrase carries its standing statement
+    for this tag, if any; one that needs a look counts as undecided."""
     clog = open_corrections()
     try:
         tag = _tag_or_404(clog, tag_id)
     finally:
         clog.close()
-    listed = _TagWork(tag["kind"]).worklist(tag_id, q, unused)
+    listed = _TagWork(tag["kind"]).worklist(tag_id, q, unused, opening)
     listed.pop("undecided_ids")
     return {"tag_id": tag_id, "label": tag["label"], "status": tag["status"], **listed}
 

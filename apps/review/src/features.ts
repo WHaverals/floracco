@@ -17,6 +17,9 @@
  * activities, with their blocks on a phrase's page. Both are shown since
  * 2026-12-09 (WH); putting a key back in the list hides its view again (the
  * tab is left out and its address shows the list of phrases instead).
+ * "reference-overview" is the overview that opens the economic activities,
+ * shown since 2026-12-18 (WH); listing the key again makes the section open as
+ * it did before, on the most used phrases.
  */
 export const HIDDEN_TOOLS: ReadonlySet<string> = import.meta.env.DEV
   ? new Set<string>()

@@ -310,6 +310,12 @@ export function loadReferenceWord(
   );
 }
 
+export function loadReferenceOverview(
+  kind: import("./types").ReferenceKind,
+): Promise<import("./types").ReferenceActivityOverview> {
+  return request(`/api/db/reference/${kind}/overview`);
+}
+
 export function loadReferenceWordForms(
   kind: import("./types").ReferenceKind,
 ): Promise<import("./types").ReferenceWordFormsResponse> {
@@ -406,9 +412,11 @@ export function loadReferenceTagWorklist(
   tagId: string,
   q: string,
   unused = false,
+  opening = false,
 ): Promise<import("./types").ReferenceTagWorklistResponse> {
   const params = new URLSearchParams({ q });
   if (unused) params.set("unused", "true");
+  if (opening) params.set("opening", "true");
   return request(`/api/db/reference/tag/${encodeURIComponent(tagId)}/worklist?${params.toString()}`);
 }
 

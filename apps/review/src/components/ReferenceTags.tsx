@@ -29,17 +29,19 @@ import type {
  * phrase carries, so the numbers of two tags are never added together.
  *
  * The address holds the state: /reference/activity?view=tags, plus ?tag= (the
- * open tag), ?work=1 (its worklist), ?tq= (the search in it), ?unused=1 and
- * ?retired=1 (retired tags in the rail). */
+ * open tag), ?work=1 (its worklist), ?tq= (the search in it), ?unused=1,
+ * ?opening=1 (the opening word set aside) and ?retired=1 (retired tags in the
+ * rail). */
 
 export function tagsPath(
-  opts: { tag?: string | null; work?: boolean; q?: string; unused?: boolean; retired?: boolean } = {},
+  opts: { tag?: string | null; work?: boolean; q?: string; unused?: boolean; opening?: boolean; retired?: boolean } = {},
 ): string {
   const query = new URLSearchParams({ view: "tags" });
   if (opts.tag) query.set("tag", opts.tag);
   if (opts.tag && opts.work) query.set("work", "1");
   if (opts.tag && opts.work && opts.q) query.set("tq", opts.q);
   if (opts.tag && opts.work && opts.unused) query.set("unused", "1");
+  if (opts.tag && opts.work && opts.opening) query.set("opening", "1");
   if (opts.retired) query.set("retired", "1");
   return `/reference/activity?${query.toString()}`;
 }
@@ -59,6 +61,7 @@ export function useReferenceTags(active: boolean) {
   const tagId = active ? searchParams.get("tag") : null;
   const work = tagId !== null && searchParams.get("work") === "1";
   const unused = work && searchParams.get("unused") === "1";
+  const opening = work && searchParams.get("opening") === "1";
   const retired = active && searchParams.get("retired") === "1";
   const urlQ = work ? (searchParams.get("tq") ?? "") : "";
   const [search, setSearch] = useState(urlQ);
@@ -124,7 +127,7 @@ export function useReferenceTags(active: boolean) {
     const timer = window.setTimeout(() => {
       if (search !== writtenQ.current) {
         writtenQ.current = search;
-        navigate(tagsPath({ tag: tagId, work: true, q: search, unused, retired }), { replace: true });
+        navigate(tagsPath({ tag: tagId, work: true, q: search, unused, opening, retired }), { replace: true });
       }
     }, 250);
     return () => window.clearTimeout(timer);
@@ -138,14 +141,14 @@ export function useReferenceTags(active: boolean) {
       return;
     }
     const fresh = beginWork();
-    loadReferenceTagWorklist(tagId, urlQ, unused)
+    loadReferenceTagWorklist(tagId, urlQ, unused, opening)
       .then((res) => {
         if (!fresh()) return;
         setWorklist(res);
         setWorklistError("");
       })
       .catch((e: Error) => fresh() && setWorklistError(e.message));
-  }, [work, tagId, urlQ, unused, saved, beginWork]);
+  }, [work, tagId, urlQ, unused, opening, saved, beginWork]);
 
   /** Run one signed statement, then read the tags, the open tag and its worklist again. */
   const act = async (statement: (initials: string) => Promise<unknown>): Promise<boolean> => {
@@ -173,6 +176,7 @@ export function useReferenceTags(active: boolean) {
     tagId,
     work,
     unused,
+    opening,
     retired,
     search,
     setSearch,
@@ -192,13 +196,15 @@ export function useReferenceTags(active: boolean) {
     act,
     openTag: (id: string) => navigate(tagsPath({ tag: id, retired })),
     openOverview: () => navigate(tagsPath({ retired })),
-    openWorklist: (q = "") => {
-      if (tagId) navigate(tagsPath({ tag: tagId, work: true, q, retired }));
+    openWorklist: (q = "", withOpening = false) => {
+      if (tagId) navigate(tagsPath({ tag: tagId, work: true, q, opening: withOpening, retired }));
     },
     setUnused: (value: boolean) =>
-      navigate(tagsPath({ tag: tagId, work: true, q: search, unused: value, retired }), { replace: true }),
+      navigate(tagsPath({ tag: tagId, work: true, q: search, unused: value, opening, retired }), { replace: true }),
+    setOpening: (value: boolean) =>
+      navigate(tagsPath({ tag: tagId, work: true, q: search, unused, opening: value, retired }), { replace: true }),
     setRetired: (value: boolean) =>
-      navigate(tagsPath({ tag: tagId, work, q: search, unused, retired: value }), { replace: true }),
+      navigate(tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value }), { replace: true }),
   };
 }
 
@@ -579,7 +585,7 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
                 className="ref-tag-search"
                 disabled={retired}
                 title="Open this search in the worklist"
-                onClick={() => t.openWorklist(s.typed)}
+                onClick={() => t.openWorklist(s.typed, s.opening)}
               >
                 {s.via}{" "}
                 <span className="muted">
@@ -613,6 +619,20 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
     </div>
   );
 }
+
+/** A phrase on a line of the worklist. With the opening word set aside, that
+ *  word is written lighter, so what the phrases of a line share stands out. */
+function LinePhrase({ text, matched, restFrom }: { text: string; matched: string[]; restFrom: number }) {
+  if (restFrom <= 0) return <MarkedMatch text={text} matched={matched} />;
+  return (
+    <>
+      <span className="ref-tag-line-opening">{text.slice(0, restFrom)}</span>
+      <MarkedMatch text={text.slice(restFrom)} matched={matched} />
+    </>
+  );
+}
+
+const ALONG_WORD = { linked: " · linked spelling", opening: " · same after the opening word" } as const;
 
 /** A phrase with what the search matched marked: the words typed wherever they
  *  stand, and the forms brought along as whole words. Capitals aside. */
@@ -659,7 +679,7 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
   useEffect(() => {
     setTicked(new Set());
     setAll(false);
-  }, [work?.q, work?.unused, detail.tag_id]);
+  }, [work?.q, work?.unused, work?.opening, detail.tag_id]);
   const signed = t.reviewer.trim() !== "";
   const open = useMemo(() => (work ? work.lines.filter((ln) => ln.state === "undecided" || ln.state === "partly") : []), [work]);
   const stated = useMemo(
@@ -711,6 +731,13 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
           autoFocus
           onChange={(e) => t.setSearch(e.target.value)}
         />
+        <label
+          className="ref-tag-unused"
+          title="Phrases that read the same once an opening negozio or esercizio is set aside share a line"
+        >
+          <input type="checkbox" checked={t.opening} onChange={(e) => t.setOpening(e.target.checked)} />
+          Set the opening word aside
+        </label>
         <label className="ref-tag-unused" title="Also list phrases that no contract uses">
           <input type="checkbox" checked={t.unused} onChange={(e) => t.setUnused(e.target.checked)} />
           Unused phrases
@@ -726,7 +753,14 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
             </>
           )}
           : {fmtPhrases(work.undecided.phrases)} to decide, on {fmtContracts(work.undecided.contracts)};{" "}
-          {work.stated.toLocaleString()} already stated. Linked spellings share a line.
+          {work.stated.toLocaleString()} already stated. Linked spellings share a line
+          {work.opening ? (
+            <>
+              , and so do phrases that read the same after an opening <em>negozio</em> or <em>esercizio</em>, in any
+              spelling, singular or plural
+            </>
+          ) : null}
+          .
         </p>
       )}
       <TagSigner t={t} />
@@ -755,11 +789,11 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
                         {line.phrases.map((p) => (
                           <span key={p.id} className="ref-tag-line-phrase">
                             <span className="ref-tag-line-text">
-                              <MarkedMatch text={p.value} matched={p.matched} />
+                              <LinePhrase text={p.value} matched={p.matched} restFrom={work.opening ? p.rest_from : 0} />
                             </span>
                             <span className="muted ref-tag-line-meta">
                               {fmtContracts(p.count)}
-                              {p.matched.length === 0 ? " · linked spelling" : ""}
+                              {p.along ? ALONG_WORD[p.along] : ""}
                               {p.statement ? ` · already stated: ${REL_WORD[p.statement.rel]}` : ""}
                             </span>
                           </span>

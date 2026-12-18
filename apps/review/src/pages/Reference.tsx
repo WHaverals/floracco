@@ -7,6 +7,7 @@ import {
   loadReference,
   loadReferenceDuplicates,
   loadReferenceRecords,
+  loadReferenceOverview,
   loadReferenceWord,
   loadReferenceWordForms,
   loadReferenceWords,
@@ -30,6 +31,7 @@ import type {
   ReferenceWord,
   ReferenceWordCandidate,
   ReferenceWordFormsResponse,
+  ReferenceActivityOverview,
   ReferenceWordResponse,
   ReferenceWordsResponse,
 } from "../types";
@@ -523,6 +525,7 @@ function referencePath(
  * search), ?sort=name and ?connecting=1. */
 const WORDS_FLAG = "reference-words";
 const TAGS_FLAG = "reference-tags";
+const OVERVIEW_FLAG = "reference-overview";
 const PHRASES_SHOWN = 100;
 
 function wordsPath(
@@ -1205,6 +1208,199 @@ function WordForms({ w, detail }: { w: WordsState; detail: ReferenceWordResponse
 }
 
 /** The right-hand side in Words: the overview, the worklist, or one word. */
+/** The landing of the economic activities: what is there, in counts, and the
+ *  ways in. Shown while no phrase is open. */
+function ActivityOverview({
+  showWords,
+  showTags,
+  openWord,
+  searchWords,
+  openTags,
+  openAnalysis,
+}: {
+  showWords: boolean;
+  showTags: boolean;
+  openWord: (word: string) => void;
+  searchWords: (q: string) => void;
+  openTags: () => void;
+  openAnalysis: () => void;
+}) {
+  const [data, setData] = useState<ReferenceActivityOverview | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [lookup, setLookup] = useState("");
+  useEffect(() => {
+    let live = true;
+    loadReferenceOverview("activity")
+      .then((d) => live && setData(d))
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (!data) {
+    return (
+      <div className="ref-overview">
+        <p className="eyebrow">Reference</p>
+        <h2>Economic activities</h2>
+        <p className="muted">{failed ? "The overview did not load." : "Loading…"}</p>
+      </div>
+    );
+  }
+  const { contracts, phrases, words, opening, tags } = data;
+  const share = (part: number, whole: number) => (whole > 0 ? `${(part / whole) * 100}%` : "0%");
+  return (
+    <div className="ref-overview ref-activity">
+      <p className="eyebrow">Reference</p>
+      <h2>Economic activities</h2>
+      <p className="ref-activity-lead">
+        The business of each partnership, in the words of its act. {fmtContracts(contracts.with_phrase)} state one, in{" "}
+        {phrases.in_use.toLocaleString()} different phrases: {phrases.single_contract.toLocaleString()} phrases stand on
+        a single contract, and the {phrases.half.toLocaleString()} most used cover half of the contracts.{" "}
+        {fmtContracts(contracts.no_activity)} record no business
+        {contracts.missing_entry > 0
+          ? `, and ${contracts.missing_entry.toLocaleString()} point to an entry missing from the list`
+          : ""}
+        .
+      </p>
+
+      <div className="ref-ways">
+        {showWords && (
+          <form
+            className="ref-way"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const typed = lookup.trim();
+              if (!typed) return;
+              // a word of the phrases opens its own page; anything else is searched for in the list of words
+              loadReferenceWord("activity", typed)
+                .then((found) => openWord(found.word))
+                .catch(() => searchWords(typed));
+            }}
+          >
+            <p className="ref-way-title">Look up a word</p>
+            <p className="muted ref-way-text">
+              {words.listed.toLocaleString()} words, each with its contracts, its years and the words it stands beside.
+            </p>
+            <span className="ref-way-row">
+              <input
+                type="search"
+                placeholder="such as seta"
+                value={lookup}
+                onChange={(e) => setLookup(e.target.value)}
+              />
+              <button type="submit" className="pill-button" disabled={!lookup.trim()}>
+                Look up
+              </button>
+            </span>
+          </form>
+        )}
+        {showTags && tags && (
+          <div className="ref-way">
+            <p className="ref-way-title">Browse the groups</p>
+            <p className="muted ref-way-text">
+              {tags.tags === 0
+                ? "A group is a named line of business that people give to whole phrases. None has been made yet."
+                : `${tags.tags.toLocaleString()} group${tags.tags === 1 ? "" : "s"}, on ${tags.contracts_tagged.toLocaleString()} of the ${contracts.with_phrase.toLocaleString()} contracts with a phrase.`}
+            </p>
+            <span className="ref-way-row">
+              <button type="button" className="pill-button" onClick={openTags}>
+                {tags.tags === 0 ? "Open Tags" : "See the groups"}
+              </button>
+              {tags.to_look_at > 0 && <span className="muted">{tags.to_look_at.toLocaleString()} to look at</span>}
+            </span>
+          </div>
+        )}
+        <div className="ref-way">
+          <p className="ref-way-title">Compare across places and periods</p>
+          <p className="muted ref-way-text">
+            Count the contracts by place, by period and by activity, and open the contracts behind each figure.
+          </p>
+          <span className="ref-way-row">
+            <button type="button" className="pill-button" onClick={openAnalysis}>
+              Open Analysis
+            </button>
+          </span>
+        </div>
+      </div>
+
+      {words.top.length > 0 && (
+        <div className="ref-term-block">
+          <p className="ref-block-label">Words used most</p>
+          <p className="muted ref-note ref-words-note">
+            By contracts. Connecting words and the opening <em>negozio</em> and <em>esercizio</em> are left out.
+          </p>
+          <UsageBars
+            top={words.top.map((t) => ({ value: t.value, count: t.count }))}
+            onPick={(value) => {
+              const line = words.top.find((t) => t.value === value);
+              if (line && showWords) openWord(line.word);
+            }}
+          />
+        </div>
+      )}
+
+      {opening.periods.length > 0 && (
+        <div className="ref-term-block">
+          <p className="ref-block-label">The opening word, by period</p>
+          <p className="muted ref-note ref-words-note">
+            The first word of each contract’s phrase, by the year of registration, in spans of {opening.span} years.
+          </p>
+          <p className="ref-opening-legend">
+            <span className="ref-opening-key is-negozio" /> negozio
+            <span className="ref-opening-key is-esercizio" /> esercizio
+            <span className="ref-opening-key is-other" /> another word
+          </p>
+          <div className="ref-opening">
+            {opening.periods.map((p) => (
+              <div
+                key={p.from}
+                className="ref-opening-row"
+                title={`${p.from}–${p.to}: ${fmtContracts(p.contracts)}; ${p.negozio.toLocaleString()} open with negozio, ${p.esercizio.toLocaleString()} with esercizio`}
+              >
+                <span className="ref-opening-label">{p.from}</span>
+                <span className="ref-opening-track">
+                  <span className="ref-opening-part is-negozio" style={{ width: share(p.negozio, p.contracts) }} />
+                  <span className="ref-opening-part is-esercizio" style={{ width: share(p.esercizio, p.contracts) }} />
+                </span>
+                <span className="ref-bar-count">{p.contracts.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Where a word stands as a headword in a printed work: one quiet line of
+ *  references, each opening the page of the scan. */
+function InPrint({ pointers }: { pointers: ReferenceWordResponse["in_print"] }) {
+  if (pointers.length === 0) return null;
+  return (
+    <div className="ref-term-block">
+      <p className="ref-block-label">In print</p>
+      <p className="ref-print">
+        {pointers.map((p, i) => {
+          const label = `${p.cite}, p. ${p.page}`;
+          const full = [p.author, p.title, p.year].filter(Boolean).join(", ") + (p.headword ? ` · ${p.headword}` : "");
+          return (
+            <span key={`${p.work}-${p.page}-${i}`} className="ref-print-item">
+              {p.url ? (
+                <a href={p.url} target="_blank" rel="noopener noreferrer" title={full}>
+                  {label}
+                </a>
+              ) : (
+                <span title={full}>{label}</span>
+              )}
+            </span>
+          );
+        })}
+      </p>
+    </div>
+  );
+}
+
 function WordsPane({ w, openPhrase }: { w: WordsState; openPhrase: (id: number) => void }) {
   const [allPhrases, setAllPhrases] = useState(false);
   useEffect(() => setAllPhrases(false), [w.word, w.together]);
@@ -1309,11 +1505,32 @@ function WordsPane({ w, openPhrase }: { w: WordsState; openPhrase: (id: number) 
         </div>
       )}
 
+      {detail && detail.beside.length > 0 && (
+        <div className="ref-term-block">
+          <p className="ref-block-label">Stands beside</p>
+          <p className="muted ref-note ref-words-note">
+            The words that share a phrase with {detail.together ? "these forms" : "it"}, by contracts
+            {detail.beside_total > detail.beside.length
+              ? `: the first ${detail.beside.length} of ${detail.beside_total.toLocaleString()}`
+              : ""}
+            . Connecting words and an opening <em>negozio</em> or <em>esercizio</em> are left out.
+          </p>
+          <UsageBars
+            top={detail.beside.map((b) => ({ value: b.value, count: b.contracts }))}
+            onPick={(value) => {
+              const other = detail.beside.find((b) => b.value === value);
+              if (other) w.openWord(other.word);
+            }}
+          />
+        </div>
+      )}
+
       {detail && (
         <>
           <WordSigner w={w} />
           <WordForms w={w} detail={detail} />
           <WordNotes w={w} detail={detail} />
+          <InPrint pointers={detail.in_print} />
         </>
       )}
 
@@ -1377,6 +1594,7 @@ export default function Reference() {
   const view = searchParams.get("view");
   const wordsOffered = !isToolHidden(WORDS_FLAG);
   const tagsOffered = !isToolHidden(TAGS_FLAG);
+  const overviewOffered = !isToolHidden(OVERVIEW_FLAG);
   const mode: "browse" | "dupes" | "map" | "words" | "tags" =
     view === "duplicates"
       ? "dupes"
@@ -1733,6 +1951,15 @@ export default function Reference() {
               Show all {vocab.label.toLowerCase()}
             </button>
           </div>
+        ) : termId === null && kind === "activity" && overviewOffered ? (
+          <ActivityOverview
+            showWords={wordsOffered}
+            showTags={tagsOffered}
+            openWord={(word) => navigate(wordsPath({ word }))}
+            searchWords={(q) => navigate(wordsPath({ q }))}
+            openTags={() => navigate(tagsPath())}
+            openAnalysis={() => navigate("/analysis")}
+          />
         ) : termId === null ? (
           <div className="ref-overview">
             <p className="eyebrow">Most-referenced</p>

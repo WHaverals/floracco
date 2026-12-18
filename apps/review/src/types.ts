@@ -310,6 +310,46 @@ export type ReferenceWordResponse = Omit<ReferenceWord, "forms" | "notes"> & {
   forms_together: ReferenceWord | null;
   notes: ReferenceWordNote[];
   different: { link_id: string; other: string; created_by: string; created_at: string }[];
+  /** The words that share a phrase with it, most contracts first: the first twelve of beside_total. */
+  beside: { word: string; value: string; phrases: number; contracts: number }[];
+  beside_total: number;
+  /** Where the word stands as a headword in a work printed before 1900: the work, the page, a link to the scan. */
+  in_print: ReferencePrintPointer[];
+};
+
+/** The economic activities at a glance: every figure is a count. */
+export type ReferenceActivityOverview = {
+  kind: ReferenceKind;
+  contracts: { with_phrase: number; no_activity: number; missing_entry: number };
+  /** half: how many of the most used phrases cover half of the contracts with a phrase. */
+  phrases: { in_use: number; single_contract: number; half: number; unused: number };
+  words: {
+    forms: number;
+    listed: number;
+    top: { word: string; value: string; count: number }[];
+    stated: number;
+    notes: number;
+  };
+  /** The first word of each contract's phrase, per span of years. */
+  opening: {
+    span: number;
+    periods: { from: number; to: number; contracts: number; negozio: number; esercizio: number }[];
+    undated: { contracts: number; negozio: number; esercizio: number };
+    forms: { negozio: string[]; esercizio: string[] };
+  };
+  tags: { tags: number; contracts_tagged: number; phrases_tagged: number; to_look_at: number } | null;
+};
+
+export type ReferencePrintPointer = {
+  work: string;
+  /** The short reference, such as "Fanfani 1863". */
+  cite: string;
+  author: string | null;
+  title: string | null;
+  year: number | null;
+  page: number | null;
+  headword: string | null;
+  url: string | null;
 };
 
 export type ReferenceWordCandidate = { key: string; forms: ReferenceWord[] };
@@ -400,7 +440,7 @@ export type ReferenceTagResponse = ReferenceTag & {
   phrases: number;
   contracts: number;
   /** The searches kept with the standing statements; `undecided`: phrases each lists today without a statement. */
-  searches: { via: string; typed: string; statements: number; undecided: number }[];
+  searches: { via: string; typed: string; opening: boolean; statements: number; undecided: number }[];
   linked_statements: number;
 };
 
@@ -424,8 +464,12 @@ export type ReferenceTagWorklistPhrase = {
   id: number;
   value: string;
   count: number;
-  /** What made the search list it: the words typed, or a form brought along; empty for a linked spelling the search did not find. */
+  /** What made the search list it: the words typed, or a form brought along; empty when the search did not find it. */
   matched: string[];
+  /** What put a phrase the search did not find on the line: a person linked it as the same wording, or it reads the same after the opening word. */
+  along: "linked" | "opening" | null;
+  /** Where the phrase begins once an opening negozio or esercizio is set aside; 0 when it opens with another word. */
+  rest_from: number;
   statement: { link_id: string; rel: "belongs" | "does_not_belong"; created_by: string; created_at: string } | null;
 };
 
@@ -442,6 +486,8 @@ export type ReferenceTagWorklistResponse = {
   status: "active" | "retired";
   q: string;
   unused: boolean;
+  /** Phrases that read the same after an opening negozio or esercizio share a line. */
+  opening: boolean;
   via: string | null;
   brought: string[];
   lines: ReferenceTagWorklistLine[];
