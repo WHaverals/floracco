@@ -559,7 +559,27 @@ export type ReferenceDuplicatesResponse = {
   uncertain?: ReferenceDuplicateFamily[];
   cautions: ReferenceCaution[];
   links: ReferenceLink[];
+  /** The decided links arranged for the page. */
+  linked: ReferenceLinked;
   note?: string;
+};
+
+/** One decided link's signature. */
+type ReferenceLinkSigned = { link_id: string; created_by: string; created_at: string };
+
+export type ReferenceLinked = {
+  /** Spellings linked as the same, under the one on most contracts; one row for each link. */
+  groups: {
+    key: string;
+    kept: ReferenceTerm;
+    contracts: number;
+    /** under: the spelling this one was linked to, when that is not the heading itself. */
+    spellings: (ReferenceTerm & ReferenceLinkSigned & { under: string | null })[];
+  }[];
+  /** Pairs stated not to be the same. */
+  distinct: (ReferenceLinkSigned & { a: ReferenceTerm; b: ReferenceTerm; reason: string | null })[];
+  /** How many links say "the same". */
+  links: number;
 };
 
 export type PersonLinkageLane =

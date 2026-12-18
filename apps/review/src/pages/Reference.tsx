@@ -232,6 +232,7 @@ function DuplicatesView({ kind, label }: { kind: ReferenceKind; label: string })
   const [canonical, setCanonical] = useState<Record<string, number>>({});
   const [reviewer, setReviewer] = useState(() => localStorage.getItem("floracco_reviewer") ?? "");
   const [showCautions, setShowCautions] = useState(false);
+  const [find, setFind] = useState("");
 
   const reload = useCallback(() => {
     loadReferenceDuplicates(kind)
@@ -245,6 +246,7 @@ function DuplicatesView({ kind, label }: { kind: ReferenceKind; label: string })
   useEffect(() => {
     setData(null);
     setCanonical({});
+    setFind("");
     setError(""); // an error from the previous vocabulary does not belong here
     reload();
   }, [reload]);
@@ -420,39 +422,14 @@ function DuplicatesView({ kind, label }: { kind: ReferenceKind; label: string })
           )}
 
           {data.links.length > 0 && (
-            <>
-              <p className="ref-block-label">Already linked ({data.links.length})</p>
-              <ul className="ref-link-list">
-                {data.links.map((ln) => (
-                  <li key={ln.link_id} className="ref-link">
-                    <span className="ref-link-text">
-                      {ln.rel === "distinct" ? (
-                        <>
-                          <span className="ref-fam-value">{ln.from_value}</span>
-                          <span className="ref-link-rel">≠</span>
-                          <span className="ref-fam-value">{ln.to_value}</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="ref-fam-value">{ln.from_value}</span>
-                          <span className="ref-link-rel">→</span>
-                          <span className="ref-fam-value">{ln.to_value}</span>
-                        </>
-                      )}
-                      <span className="muted ref-link-by">{ln.created_by}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="link-like"
-                      disabled={busy}
-                      onClick={() => act(() => revokeReferenceLink(ln.link_id, { reviewer: reviewer.trim() }))}
-                    >
-                      Undo
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
+            <LinkedList
+              linked={data.linked}
+              label={label}
+              find={find}
+              setFind={setFind}
+              busy={busy}
+              undo={(linkId) => act(() => revokeReferenceLink(linkId, { reviewer: reviewer.trim() }))}
+            />
           )}
 
           {data.cautions.length > 0 && (
@@ -488,6 +465,131 @@ function DuplicatesView({ kind, label }: { kind: ReferenceKind; label: string })
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/** Capitals and accents aside, for finding a spelling in the list of links. */
+const plain = (text: string) =>
+  text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+/** The links already decided: each kept spelling with the spellings linked to
+ *  it beneath, in fixed columns (contracts, who, when, Undo), and apart from
+ *  them the pairs stated not to be the same. */
+function LinkedList({
+  linked,
+  label,
+  find,
+  setFind,
+  busy,
+  undo,
+}: {
+  linked: ReferenceDuplicatesResponse["linked"];
+  label: string;
+  find: string;
+  setFind: (value: string) => void;
+  busy: boolean;
+  undo: (linkId: string) => void;
+}) {
+  const needle = plain(find.trim());
+  const groups = needle
+    ? linked.groups.filter(
+        (g) => plain(g.kept.value).includes(needle) || g.spellings.some((sp) => plain(sp.value).includes(needle)),
+      )
+    : linked.groups;
+  const distinct = needle
+    ? linked.distinct.filter((d) => plain(d.a.value).includes(needle) || plain(d.b.value).includes(needle))
+    : linked.distinct;
+  const signature = (row: { link_id: string; created_by: string; created_at: string }) => (
+    <>
+      <span className="ref-linked-by" title="Initials of who decided it">
+        {row.created_by}
+      </span>
+      <span className="ref-linked-date">{fmtDay(row.created_at)}</span>
+      <button type="button" className="link-like ref-linked-undo" disabled={busy} onClick={() => undo(row.link_id)}>
+        Undo
+      </button>
+    </>
+  );
+  return (
+    <div className="ref-linked">
+      <div className="ref-linked-head">
+        <p className="ref-block-label">Already linked</p>
+        {linked.links > 0 && (
+          <span className="muted ref-linked-sum">
+            {linked.links.toLocaleString()} spelling{linked.links === 1 ? "" : "s"} under{" "}
+            {linked.groups.length.toLocaleString()} kept spelling{linked.groups.length === 1 ? "" : "s"}
+          </span>
+        )}
+        <input
+          className="ref-linked-find"
+          type="search"
+          placeholder="Find a spelling"
+          value={find}
+          onChange={(e) => setFind(e.target.value)}
+        />
+      </div>
+
+      {groups.length > 0 && (
+        <>
+          <div className="ref-linked-cols">
+            <span>{label}</span>
+            <span className="ref-linked-num">Contracts</span>
+            <span>By</span>
+            <span>On</span>
+            <span />
+          </div>
+          {groups.map((g) => (
+            <div key={g.key} className="ref-linked-group">
+              <div className="ref-linked-row">
+                <span className="ref-linked-kept">{g.kept.value}</span>
+                <span className="ref-linked-num">{g.kept.count.toLocaleString()}</span>
+                <span />
+                <span />
+                <span />
+              </div>
+              {g.spellings.map((sp) => (
+                <div key={sp.link_id} className="ref-linked-row">
+                  <span className="ref-linked-spelling">
+                    {sp.value}
+                    {sp.under && <span className="muted ref-linked-under"> linked to {sp.under}</span>}
+                  </span>
+                  <span className="ref-linked-num">{sp.count.toLocaleString()}</span>
+                  {signature(sp)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
+
+      {distinct.length > 0 && (
+        <>
+          <p className="ref-block-label ref-linked-apart">Stated not the same ({linked.distinct.length})</p>
+          <div className="ref-linked-group">
+            {distinct.map((d) => (
+              <div key={d.link_id} className="ref-linked-row">
+                <span className="ref-linked-pair">
+                  {d.a.value}
+                  <span className="ref-link-rel">≠</span>
+                  {d.b.value}
+                </span>
+                <span className="ref-linked-num">
+                  {d.a.count.toLocaleString()} · {d.b.count.toLocaleString()}
+                </span>
+                {signature(d)}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {needle && groups.length === 0 && distinct.length === 0 && (
+        <p className="muted ref-note">No linked spelling contains “{find.trim()}”.</p>
       )}
     </div>
   );

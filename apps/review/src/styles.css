@@ -2878,6 +2878,125 @@ progress {
   margin: 3px 0 0;
 }
 
+/* Review duplicates, the links already decided: each kept spelling with the
+   spellings linked to it beneath, in fixed columns. */
+.ref-linked {
+  margin: 26px 0 22px;
+}
+
+.ref-linked-head {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 10px;
+}
+
+.ref-linked-head .ref-block-label {
+  margin: 0;
+}
+
+.ref-linked-sum {
+  flex: 1;
+  font-size: 0.82rem;
+}
+
+.ref-linked-find {
+  font-size: 0.86rem;
+  padding: 6px 10px;
+  width: 190px;
+}
+
+.ref-linked-cols,
+.ref-linked-row {
+  align-items: center;
+  column-gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 38px 92px 44px;
+}
+
+.ref-linked-cols {
+  color: #8a7a68;
+  font-size: 0.74rem;
+  padding: 0 14px 6px;
+}
+
+.ref-linked-group {
+  background: #fffaf3;
+  border: 1px solid #e4d8c4;
+  border-radius: 9px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.ref-linked-row {
+  padding: 8px 14px;
+}
+
+.ref-linked-row + .ref-linked-row {
+  border-top: 1px solid #efe6d6;
+}
+
+.ref-linked-kept {
+  color: #2e2620;
+  font-weight: 600;
+}
+
+.ref-linked-spelling {
+  color: #2e2620;
+  padding-left: 20px;
+  position: relative;
+}
+
+.ref-linked-spelling::before {
+  color: #b79a72;
+  content: "↳";
+  font-size: 0.85rem;
+  left: 2px;
+  position: absolute;
+  top: 1px;
+}
+
+.ref-linked-under {
+  font-size: 0.8rem;
+}
+
+.ref-linked-pair .ref-link-rel {
+  margin: 0 9px;
+}
+
+.ref-linked-num {
+  color: #6a5c4d;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.ref-linked-by {
+  border: 1px solid #d8c7ab;
+  border-radius: 10px;
+  color: #6a5c4d;
+  font-size: 0.72rem;
+  padding: 1px 0;
+  text-align: center;
+}
+
+.ref-linked-date {
+  color: #6a5c4d;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ref-linked-undo {
+  font-size: 0.82rem;
+  justify-self: end;
+}
+
+.ref-linked-apart {
+  margin-top: 18px;
+}
+
 /* The landing of the economic activities: a lead, three ways in, two charts. */
 .ref-activity-lead {
   color: #2e2620;

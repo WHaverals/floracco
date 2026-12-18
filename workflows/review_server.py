@@ -4255,18 +4255,85 @@ def _llm_suggestion_families(
         cache.close()
 
 
+def _linked_groups(
+    links: list[dict[str, Any]], name_by_id: dict[int, str], counts: dict[int, int],
+) -> dict[str, Any]:
+    """The decided links as the page lists them.
+
+    ``groups``: the spellings a person linked as the same, directly or through
+    another spelling, are one group. Its heading (``kept``) is the spelling on
+    most contracts, the rule the candidates above use for "kept spelling";
+    beneath it there is one row for each link, showing the spelling at the end
+    of that link farther from the heading, with who linked it and when, so each
+    row undoes exactly one link. A row whose link does not reach the heading
+    itself says which spelling it was linked to (``under``). Most contracts
+    first, among groups and within one. Which spelling is on top is display
+    only: no link is turned round.
+
+    ``distinct``: the pairs stated not to be the same, each once."""
+    term = lambda i: {"id": i, "value": name_by_id.get(i, ""), "count": counts.get(i, 0)}  # noqa: E731
+    order = lambda i: (-counts.get(i, 0), _lookup_norm(name_by_id.get(i, "")), i)  # noqa: E731
+    signed = lambda ln: {"link_id": ln["link_id"], "created_by": ln["created_by"], "created_at": ln["created_at"]}  # noqa: E731
+    same = [ln for ln in links if ln["rel"] in ("same_as", "variant_of")]
+    beside: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for ln in same:
+        a, b = int(ln["from_id"]), int(ln["to_id"])
+        beside.setdefault(a, []).append((b, ln))
+        beside.setdefault(b, []).append((a, ln))
+    groups, placed = [], set()
+    for start in sorted(beside, key=order):
+        if start in placed:
+            continue
+        # the group of this spelling, then its heading: the member on most contracts
+        members, todo = {start}, [start]
+        while todo:
+            for other, _ln in beside[todo.pop()]:
+                if other not in members:
+                    members.add(other)
+                    todo.append(other)
+        placed |= members
+        head = min(members, key=order)
+        rows, reached, used, queue = [], {head}, set(), [head]
+        while queue:
+            at = queue.pop(0)
+            for other, ln in sorted(beside[at], key=lambda pair: order(pair[0])):
+                if ln["link_id"] in used:
+                    continue
+                used.add(ln["link_id"])
+                if other not in reached:
+                    shown, under = other, at
+                    reached.add(other)
+                    queue.append(other)
+                else:  # a second link between spellings already in the group: the lesser one is shown
+                    shown, under = max((other, at), key=order), min((other, at), key=order)
+                rows.append({**term(shown), **signed(ln), "under": None if under == head else name_by_id.get(under, "")})
+        rows.sort(key=lambda r: order(r["id"]))
+        groups.append({"key": str(head), "kept": term(head), "contracts": sum(counts.get(m, 0) for m in members),
+                       "spellings": rows})
+    groups.sort(key=lambda g: (-g["kept"]["count"], _lookup_norm(g["kept"]["value"]), g["kept"]["id"]))
+    distinct = []
+    for ln in links:
+        if ln["rel"] == "distinct":
+            a, b = sorted((int(ln["from_id"]), int(ln["to_id"])), key=order)
+            distinct.append({**signed(ln), "a": term(a), "b": term(b), "reason": ln.get("reason")})
+    distinct.sort(key=lambda d: (_lookup_norm(d["a"]["value"]), _lookup_norm(d["b"]["value"]), d["link_id"]))
+    return {"groups": groups, "distinct": distinct, "links": len(same)}
+
+
 @app.get("/api/db/reference/{kind}/duplicates")
 def db_reference_duplicates(kind: str) -> dict[str, Any]:
     """Same-as candidates for a vocabulary, with already-decided pairs removed.
 
-    Returns ``{available, families, cautions, links}``. ``available`` is False
-    for vocabularies whose matcher isn't built yet (place/title/activity)."""
+    Returns ``{available, families, cautions, links, linked}``. ``available``
+    is False for vocabularies whose matcher isn't built yet. ``links`` are the
+    decided links as stored; ``linked`` is the same links arranged for the page
+    (``_linked_groups``)."""
     if kind not in REFERENCE_KINDS:
         raise HTTPException(status_code=400, detail="Unknown vocabulary.")
     matcher = reference_match.MATCHERS.get(kind)
     if matcher is None:
         return {"kind": kind, "available": False, "families": [], "uncertain": [],
-                "cautions": [], "links": []}
+                "cautions": [], "links": [], "linked": {"groups": [], "distinct": [], "links": 0}}
     table, id_col, name_col = _link_lookup(connection := open_db(), kind)
     clog = open_corrections()
     try:
@@ -4334,6 +4401,7 @@ def db_reference_duplicates(kind: str) -> dict[str, Any]:
             "uncertain": uncertain,
             "cautions": cautions,
             "links": links,
+            "linked": _linked_groups(links, name_by_id, counts),
             "note": result.get("note", ""),
         }
     finally:
