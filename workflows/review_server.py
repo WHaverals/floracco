@@ -3089,16 +3089,17 @@ def printed_pointers() -> dict[str, Any]:
 def _word_in_print(forms: list[str]) -> list[dict[str, Any]]:
     """Where the forms of a word stand as a headword in a printed work: the
     work, its year, the page and a link to the scan. Oldest work first; a page
-    listed for two forms is given once."""
+    is given once, whichever forms and headwords lead to it (*seta* to SETA
+    and *sete* to SETE on one page are one line and one link)."""
     found = printed_pointers()
     works = found["works"]
     out, seen = [], set()
     for form in forms:
         for ptr in found["words"].get(form, []):
             work = works.get(ptr.get("work"))
-            if not work or (ptr["work"], ptr.get("page"), ptr.get("headword")) in seen:
+            if not work or (ptr["work"], ptr.get("page"), ptr.get("url")) in seen:
                 continue
-            seen.add((ptr["work"], ptr.get("page"), ptr.get("headword")))
+            seen.add((ptr["work"], ptr.get("page"), ptr.get("url")))
             out.append({
                 "work": ptr["work"], "cite": work.get("cite") or ptr["work"], "author": work.get("author"),
                 "title": work.get("title"), "year": work.get("year"), "page": ptr.get("page"),
