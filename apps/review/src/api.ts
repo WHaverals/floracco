@@ -358,6 +358,12 @@ export function loadReferenceTags(
   return request(`/api/db/reference/${kind}/tags${retired ? "?retired=true" : ""}`);
 }
 
+export function loadReferenceUntagged(
+  kind: import("./types").ReferenceKind,
+): Promise<import("./types").ReferenceUntaggedResponse> {
+  return request(`/api/db/reference/${kind}/untagged`);
+}
+
 export function createReferenceTag(
   kind: import("./types").ReferenceKind,
   body: { reviewer: string; label: string; definition: string },

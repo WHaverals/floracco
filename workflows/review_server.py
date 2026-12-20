@@ -3779,13 +3779,18 @@ class _TagWork:
         }
         if not needle:
             return answer
-        # the other forms of the word typed, as stated by a person (one word typed only)
+        # the other forms of the word typed, as stated by a person (one word typed only).
+        # The word typed is met as the phrases are: capitals and accents aside, so
+        # *sicurta* brings what *sicurtà* brings.
         words_typed = reference_words.words_of(typed)
         others: list[str] = []
         if len(words_typed) == 1:
-            head = reference_words.heads(self.word_links).get(words_typed[0])
-            if head:
-                others = [f for f in reference_words.words(self.word_links).get(head, []) if f != words_typed[0]]
+            heads = reference_words.heads(self.word_links)
+            typed_form = _lookup_norm(words_typed[0])
+            same = {form for form in heads if _lookup_norm(form) == typed_form}
+            if same:
+                stated = reference_words.words(self.word_links)
+                others = sorted({f for form in same for f in stated.get(heads[form], []) if f not in same})
         matched: dict[int, list[str]] = {}
         for pid, text in self.norm.items():
             hits = [typed] if needle in text else []
@@ -3917,6 +3922,34 @@ def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
             ),
         },
     }
+
+
+@app.get("/api/db/reference/{kind}/untagged")
+def db_reference_untagged(kind: str) -> dict[str, Any]:
+    """The phrases in use that stand under no tag in use, most contracts first:
+    what is left to place. A phrase stands under a tag by a standing statement
+    "belongs" (the same rule as the coverage of ``db_reference_tags``, so the
+    two always add up); "does not belong" places it nowhere and is counted
+    beside the phrase. Nothing here assigns anything."""
+    _tag_kind(kind)
+    work = _TagWork(kind)
+    placed: set[int] = set()
+    refused: Counter[int] = Counter()
+    for tag in work.tags:
+        if tag["status"] != "active":
+            continue
+        for term_id, ln in work.standing(tag["tag_id"]).items():
+            if ln["rel"] == "belongs":
+                placed.add(term_id)
+            else:
+                refused[term_id] += 1
+    rows = [
+        {"id": pid, "value": work.phrases[pid], "count": work.count(pid), "does_not_belong": refused.get(pid, 0)}
+        for pid in work.contracts
+        if work.count(pid) > 0 and pid not in placed
+    ]
+    rows.sort(key=lambda r: (-r["count"], work.norm[r["id"]], r["id"]))
+    return {"kind": kind, "phrases": rows, "contracts": sum(r["count"] for r in rows)}
 
 
 class TagWording(BaseModel):

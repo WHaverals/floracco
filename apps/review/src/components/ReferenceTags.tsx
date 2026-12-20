@@ -6,6 +6,7 @@ import {
   loadReferenceTag,
   loadReferenceTagWorklist,
   loadReferenceTags,
+  loadReferenceUntagged,
   revokeReferenceTagLink,
   rewordReferenceTag,
   setReferenceTagRetired,
@@ -20,6 +21,7 @@ import type {
   ReferenceTagWorklistLine,
   ReferenceTagWorklistResponse,
   ReferenceTagsResponse,
+  ReferenceUntaggedResponse,
 } from "../types";
 
 /* Reference, Economic activities, Tags (docs/reference/activity_tags_design.md).
@@ -34,7 +36,15 @@ import type {
  * rail). */
 
 export function tagsPath(
-  opts: { tag?: string | null; work?: boolean; q?: string; unused?: boolean; opening?: boolean; retired?: boolean } = {},
+  opts: {
+    tag?: string | null;
+    work?: boolean;
+    q?: string;
+    unused?: boolean;
+    opening?: boolean;
+    retired?: boolean;
+    left?: boolean;
+  } = {},
 ): string {
   const query = new URLSearchParams({ view: "tags" });
   if (opts.tag) query.set("tag", opts.tag);
@@ -43,6 +53,7 @@ export function tagsPath(
   if (opts.tag && opts.work && opts.unused) query.set("unused", "1");
   if (opts.tag && opts.work && opts.opening) query.set("opening", "1");
   if (opts.retired) query.set("retired", "1");
+  if (!opts.tag && opts.left) query.set("left", "1");
   return `/reference/activity?${query.toString()}`;
 }
 
@@ -63,6 +74,8 @@ export function useReferenceTags(active: boolean) {
   const unused = work && searchParams.get("unused") === "1";
   const opening = work && searchParams.get("opening") === "1";
   const retired = active && searchParams.get("retired") === "1";
+  // the list of the phrases in no tag, on the overview
+  const left = active && tagId === null && searchParams.get("left") === "1";
   const urlQ = work ? (searchParams.get("tq") ?? "") : "";
   const [search, setSearch] = useState(urlQ);
   const writtenQ = useRef(urlQ);
@@ -80,6 +93,8 @@ export function useReferenceTags(active: boolean) {
   const [detailFailed, setDetailFailed] = useState(false);
   const [worklist, setWorklist] = useState<ReferenceTagWorklistResponse | null>(null);
   const [worklistError, setWorklistError] = useState("");
+  const [untagged, setUntagged] = useState<ReferenceUntaggedResponse | null>(null);
+  const [untaggedError, setUntaggedError] = useState("");
   const [reviewer, setReviewer] = useState(() => localStorage.getItem("floracco_reviewer") ?? "");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -87,6 +102,7 @@ export function useReferenceTags(active: boolean) {
   const beginList = useLatest();
   const beginDetail = useLatest();
   const beginWork = useLatest();
+  const beginLeft = useLatest();
 
   useEffect(() => {
     if (!active) return;
@@ -150,6 +166,21 @@ export function useReferenceTags(active: boolean) {
       .catch((e: Error) => fresh() && setWorklistError(e.message));
   }, [work, tagId, urlQ, unused, opening, saved, beginWork]);
 
+  useEffect(() => {
+    if (!left) {
+      beginLeft();
+      return;
+    }
+    const fresh = beginLeft();
+    loadReferenceUntagged("activity")
+      .then((res) => {
+        if (!fresh()) return;
+        setUntagged(res);
+        setUntaggedError("");
+      })
+      .catch((e: Error) => fresh() && setUntaggedError(e.message));
+  }, [left, saved, beginLeft]);
+
   /** Run one signed statement, then read the tags, the open tag and its worklist again. */
   const act = async (statement: (initials: string) => Promise<unknown>): Promise<boolean> => {
     const initials = reviewer.trim();
@@ -188,6 +219,10 @@ export function useReferenceTags(active: boolean) {
     detailFailed,
     worklist,
     worklistError,
+    left,
+    untagged,
+    untaggedError,
+    setLeft: (value: boolean) => navigate(tagsPath({ retired, left: value }), { replace: true }),
     reviewer,
     setReviewer,
     busy,
@@ -204,7 +239,7 @@ export function useReferenceTags(active: boolean) {
     setOpening: (value: boolean) =>
       navigate(tagsPath({ tag: tagId, work: true, q: search, unused, opening: value, retired }), { replace: true }),
     setRetired: (value: boolean) =>
-      navigate(tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value }), { replace: true }),
+      navigate(tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value, left }), { replace: true }),
   };
 }
 
@@ -326,8 +361,50 @@ function TagWordingForm({
   );
 }
 
-function TagsOverview({ t }: { t: TagsState }) {
+/** The phrases in use that stand under no tag, most contracts first: what is left to place. */
+function TagsLeft({ t, openPhrase }: { t: TagsState; openPhrase: (id: number) => void }) {
+  const [all, setAll] = useState(false);
+  const left = t.untagged;
+  if (t.untaggedError) return <p className="error-text">{t.untaggedError}</p>;
+  if (!left) return <p className="muted">Loading…</p>;
+  const shown = all ? left.phrases : left.phrases.slice(0, LINES_SHOWN);
+  return (
+    <div className="ref-term-block">
+      <p className="ref-block-label">In no tag ({left.phrases.length.toLocaleString()})</p>
+      {left.phrases.length === 0 ? (
+        <p className="muted">Every phrase in use stands under a tag.</p>
+      ) : (
+        <>
+          <ul className="ref-records ref-tag-statements">
+            {shown.map((row) => (
+              <li key={row.id} className="ref-tag-statement">
+                <button type="button" className="db-result" onClick={() => openPhrase(row.id)}>
+                  <span className="db-result-title">{row.value}</span>
+                  <span className="db-result-meta muted">
+                    {fmtContracts(row.count)}
+                    {row.does_not_belong > 0 &&
+                      ` · stated not to belong under ${row.does_not_belong.toLocaleString()} tag${row.does_not_belong === 1 ? "" : "s"}`}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {left.phrases.length > shown.length && (
+            <p>
+              <button type="button" className="link-like" onClick={() => setAll(true)}>
+                Show all ({(left.phrases.length - shown.length).toLocaleString()} more)
+              </button>
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function TagsOverview({ t, openPhrase }: { t: TagsState; openPhrase: (id: number) => void }) {
   const cover = t.list?.coverage;
+  const leftPhrases = cover ? cover.phrases_in_use - cover.phrases_tagged : 0;
   return (
     <div className="ref-overview">
       <p className="eyebrow">Economic activities</p>
@@ -347,6 +424,22 @@ function TagsOverview({ t }: { t: TagsState }) {
             } counted under each.`}
         </p>
       )}
+      {cover && leftPhrases > 0 && (
+        <p className="muted ref-note">
+          {fmtPhrases(leftPhrases)} on {fmtContracts(cover.contracts_untagged)} stand under no tag.{" "}
+          <button type="button" className="link-like" onClick={() => t.setLeft(!t.left)}>
+            {t.left ? "Back to the new tag" : "List them, most contracts first"}
+          </button>
+        </p>
+      )}
+      {t.left ? <TagsLeft t={t} openPhrase={openPhrase} /> : <TagsNew t={t} />}
+    </div>
+  );
+}
+
+function TagsNew({ t }: { t: TagsState }) {
+  return (
+    <>
       <p className="ref-block-label">New tag</p>
       <TagSigner t={t} />
       <TagWordingForm
@@ -362,7 +455,7 @@ function TagsOverview({ t }: { t: TagsState }) {
           return ok;
         }}
       />
-    </div>
+    </>
   );
 }
 
@@ -670,41 +763,78 @@ function MarkedMatch({ text, matched }: { text: string; matched: string[] }) {
 
 const LINES_SHOWN = 150;
 
+/* Ticks not yet stated are kept for this tab, so that opening a phrase's page, going
+ * back or reloading does not lose them. One search of one tag at a time: ticking under
+ * another search replaces what was kept. */
+const TICKS_KEY = "floracco_tag_ticks";
+type TickDraft = { tag: string; q: string; unused: boolean; opening: boolean; keys: string[] };
+
+function readTicks(): TickDraft | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(TICKS_KEY) ?? "null");
+    return draft && typeof draft.tag === "string" && Array.isArray(draft.keys) ? (draft as TickDraft) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTicks(draft: TickDraft | null) {
+  try {
+    if (draft && draft.keys.length > 0) sessionStorage.setItem(TICKS_KEY, JSON.stringify(draft));
+    else sessionStorage.removeItem(TICKS_KEY);
+  } catch {
+    // a browser that refuses storage keeps the ticks on the page only
+  }
+}
+
 function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTagResponse; openPhrase: (id: number) => void }) {
   const work = t.worklist;
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
   const [all, setAll] = useState(false);
-  // a new search starts with nothing ticked
-  useEffect(() => {
-    setTicked(new Set());
-    setAll(false);
-  }, [work?.q, work?.unused, work?.opening, detail.tag_id]);
   const signed = t.reviewer.trim() !== "";
   const open = useMemo(() => (work ? work.lines.filter((ln) => ln.state === "undecided" || ln.state === "partly") : []), [work]);
+  // A new search starts with nothing ticked, unless ticks of this very search were kept
+  // (the page was left for a phrase's page, or reloaded). A kept tick further down than
+  // the lines first shown opens the whole list: nothing is ticked out of sight.
+  useEffect(() => {
+    const draft = work ? readTicks() : null;
+    const mine =
+      draft && draft.tag === detail.tag_id && draft.q === work!.q && draft.unused === work!.unused && draft.opening === work!.opening;
+    const keys = open.map((ln) => ln.key);
+    const kept = mine ? draft.keys.filter((key) => keys.includes(key)) : [];
+    setTicked(new Set(kept));
+    setAll(kept.some((key) => keys.indexOf(key) >= LINES_SHOWN));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [work?.q, work?.unused, work?.opening, detail.tag_id]);
+  /** Set the ticks and keep them for this tab. */
+  const tick = (next: Set<string>) => {
+    setTicked(next);
+    if (work) writeTicks({ tag: detail.tag_id, q: work.q, unused: work.unused, opening: work.opening, keys: [...next] });
+  };
   const stated = useMemo(
     () => (work ? work.lines.flatMap((ln) => ln.phrases.filter((p) => p.statement).map((p) => ({ ...p, statement: p.statement! }))) : []),
     [work],
   );
   const shown = all ? open : open.slice(0, LINES_SHOWN);
-  const chosen = open.filter((ln) => ticked.has(ln.key));
+  // only lines on the page can be stated
+  const chosen = shown.filter((ln) => ticked.has(ln.key));
   // only the phrases of a line that carry no statement yet; a standing one is changed where it is listed
   const chosenIds = chosen.flatMap((ln) => ln.phrases.filter((p) => !p.statement).map((p) => p.id));
   const chosenContracts = chosen.reduce((sum, ln) => sum + ln.phrases.filter((p) => !p.statement).reduce((n, p) => n + p.count, 0), 0);
-  const toggle = (line: ReferenceTagWorklistLine) =>
-    setTicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(line.key)) next.delete(line.key);
-      else next.add(line.key);
-      return next;
-    });
+  const toggle = (line: ReferenceTagWorklistLine) => {
+    const next = new Set(ticked);
+    if (next.has(line.key)) next.delete(line.key);
+    else next.add(line.key);
+    tick(next);
+  };
   const save = async (rel: "belongs" | "does_not_belong") => {
     if (!work || chosenIds.length === 0) return;
     const ok = await t.act((reviewer) =>
       stateReferenceTagPhrases(detail.tag_id, { reviewer, rel, term_ids: chosenIds, via: work.via, reason }),
     );
     if (ok) {
-      setTicked(new Set());
+      tick(new Set());
       setReason("");
     }
   };
@@ -773,10 +903,10 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
           ) : (
             <>
               <div className="ref-tag-actions ref-tag-ticks">
-                <button type="button" className="link-like" onClick={() => setTicked(new Set(open.map((ln) => ln.key)))}>
-                  Tick all
+                <button type="button" className="link-like" onClick={() => tick(new Set(shown.map((ln) => ln.key)))}>
+                  {open.length > shown.length ? `Tick the ${shown.length.toLocaleString()} shown` : "Tick all"}
                 </button>
-                <button type="button" className="link-like" onClick={() => setTicked(new Set())}>
+                <button type="button" className="link-like" onClick={() => tick(new Set())}>
                   Untick all
                 </button>
               </div>
@@ -800,14 +930,19 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
                         ))}
                       </span>
                     </label>
-                    <button
-                      type="button"
+                    <a
                       className="link-like ref-tag-line-open"
+                      href={`/reference/activity/${line.phrases[0].id}`}
                       title="Open this phrase's page"
-                      onClick={() => openPhrase(line.phrases[0].id)}
+                      onClick={(e) => {
+                        // a plain click stays in the app; with a modifier key the browser opens a new tab
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        openPhrase(line.phrases[0].id);
+                      }}
                     >
                       open
-                    </button>
+                    </a>
                   </li>
                 ))}
               </ul>
@@ -892,7 +1027,7 @@ export function TagsPane({ t, openPhrase }: { t: TagsState; openPhrase: (id: num
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t.tagId, t.work]);
 
-  if (!t.tagId) return <TagsOverview t={t} />;
+  if (!t.tagId) return <TagsOverview t={t} openPhrase={openPhrase} />;
   if (t.notFound) {
     return (
       <div className="ref-term">

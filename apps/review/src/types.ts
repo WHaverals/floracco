@@ -407,6 +407,14 @@ export type ReferenceTagsResponse = {
   };
 };
 
+/* The phrases in use that stand under no tag in use, most contracts first: what
+ * is left to place. `does_not_belong`: the tags it has been stated not to belong under. */
+export type ReferenceUntaggedResponse = {
+  kind: ReferenceKind;
+  phrases: { id: number; value: string; count: number; does_not_belong: number }[];
+  contracts: number;
+};
+
 /* One signed statement about a phrase and a tag. `needs_look`: the phrase no
  * longer reads as it did when the statement was made, so it is counted nowhere. */
 export type ReferenceTagStatement = {
