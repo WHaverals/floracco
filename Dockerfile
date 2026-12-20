@@ -20,6 +20,11 @@ ENV PYTHONUNBUFFERED=1 \
     UV_PROJECT_ENVIRONMENT=/app/.venv \
     FLORACCO_SERVE_STATIC=1 \
     FLORACCO_ENABLE_PERSON_LINKAGE=1
+# The tags of the economic activities on the live site are drafts: the Tags page
+# holds them, and Find neither offers nor counts them
+# (docs/reference/activity_tags_design.md, decision of 20 December 2026).
+# To let Find read the tags, delete this line and push.
+ENV FLORACCO_FIND_TAGS=0
 WORKDIR /app
 # rsync: needed to upload the corpus onto the disk (receiving end) and by
 # deploy/reset_demo.sh. Not in python:slim by default.

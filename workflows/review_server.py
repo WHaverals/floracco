@@ -9084,10 +9084,23 @@ def _find_tag_sql(phrase_ids: list[int]) -> str:
     return f"COALESCE(c.economic_sector, 0) IN ({', '.join(str(int(pid)) for pid in phrase_ids)})"
 
 
+def find_reads_tags() -> bool:
+    """Whether Find reads the tags at all. It does, unless FLORACCO_FIND_TAGS
+    says no: the live image says no while the tags there are drafts (Dockerfile;
+    docs/reference/activity_tags_design.md, decision of 20 December 2026), so
+    that the Tags page can hold them without Find offering or counting them.
+    Everything Find does with tags starts from ``_find_tag_rows``, so with the
+    switch off Find is as it is with no tag at all."""
+    return os.getenv("FLORACCO_FIND_TAGS", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
 def _find_tag_rows() -> tuple[list[tuple[str, str, str]], list[tuple[str, int, str]]]:
     """The tags of the economic activities and the statements "belongs" that
     stand under the tags in use, read from the log (opened read-only, as
-    find_edits opens it). Nothing when the log or its tag tables are not there."""
+    find_edits opens it). Nothing when the log or its tag tables are not there,
+    or when Find does not read the tags (``find_reads_tags``)."""
+    if not find_reads_tags():
+        return [], []
     path = _find_corrections_path()
     if not path.exists():
         return [], []
