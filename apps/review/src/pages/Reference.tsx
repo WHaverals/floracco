@@ -1484,7 +1484,8 @@ function InPrint({ pointers }: { pointers: ReferenceWordResponse["in_print"] }) 
       <p className="ref-block-label">In print</p>
       <p className="ref-print">
         {pointers.map((p, i) => {
-          const label = `${p.cite}, p. ${p.page}`;
+          // a work printed without page numbers is cited by its headword
+          const label = p.page ? `${p.cite}, p. ${p.page}` : `${p.cite}, ${p.headword ?? ""}`;
           const full = [p.author, p.title, p.year].filter(Boolean).join(", ") + (p.headword ? ` · ${p.headword}` : "");
           return (
             <span key={`${p.work}-${p.page}-${i}`} className="ref-print-item">
