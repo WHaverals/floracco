@@ -4206,6 +4206,11 @@ def _sector_scheme(kind: str) -> str:
     return SECTOR_KIND[kind]
 
 
+# The mark of a sector that tables show apart from the others (trade that names no business).
+SECTOR_APART = "apart"
+SECTOR_TABLE_SPAN = 50      # years in a column of the table by period
+
+
 def _group_sector(clog: sqlite3.Connection, tag: dict[str, Any]) -> dict[str, Any] | None:
     """The sector a group stands under, with who placed it and when; none when it stands
     under none, or under one that was retired."""
@@ -4230,14 +4235,20 @@ def db_reference_sectors(kind: str, retired: bool = False) -> dict[str, Any]:
     many contracts with a phrase reach a sector and how many reach two or more; a contract
     reaches a sector through the groups its phrase stands under. A group placed under a
     retired sector counts as placed under none."""
+    return _sector_board(kind, retired)
+
+
+def _sector_board(kind: str, retired: bool = False, work: "_TagWork | None" = None) -> dict[str, Any]:
+    """What ``db_reference_sectors`` returns; ``work`` passes on the phrases and ticks a caller has already loaded."""
     scheme = _sector_scheme(kind)
     clog = open_corrections()
     try:
         sectors = corrections_db.reference_tags(clog, scheme)
         placements = corrections_db.active_reference_tag_parents(clog, scheme)
+        apart = corrections_db.active_reference_tag_marks(clog, SECTOR_APART)
     finally:
         clog.close()
-    work = _TagWork(kind)
+    work = work or _TagWork(kind)
     contracts = work.contracts
     in_use = {s["tag_id"]: s for s in sectors if s["status"] == "active"}
     standing = {p["tag_id"]: p for p in placements if p["parent_id"] in in_use}
@@ -4263,6 +4274,8 @@ def db_reference_sectors(kind: str, retired: bool = False) -> dict[str, Any]:
         phrases = set().union(*(belongs_of[g["tag_id"]] for g in under))
         listed.append({
             **_tag_public(sector),
+            # shown under the others in tables; a person sets this on the sector's page
+            "apart": sector["tag_id"] in apart,
             "groups": [{k: g[k] for k in ("tag_id", "label", "phrases", "contracts")} for g in under],
             "phrases": len(phrases),
             "contracts": len(set().union(*(contracts.get(t, set()) for t in phrases))),
@@ -4324,6 +4337,110 @@ def db_reference_sector(sector_id: str) -> dict[str, Any]:
     kind = next(k for k, scheme in SECTOR_KIND.items() if scheme == sector["kind"])
     listed = next(s for s in db_reference_sectors(kind, retired=True)["sectors"] if s["tag_id"] == sector_id)
     return {**listed, "history": [{k: e[k] for k in ("event", "label", "definition", "by", "at")} for e in events]}
+
+
+class SectorApart(BaseModel):
+    reviewer: str = Field(min_length=1)
+    apart: bool
+
+
+@app.post("/api/db/reference/sector/{sector_id}/apart")
+@serialized_write
+def db_reference_sector_apart(sector_id: str, action: SectorApart) -> dict[str, Any]:
+    """Say that a sector is shown apart from the others in tables, or take that back. It
+    changes no count: the sector keeps its groups, its phrases and its contracts."""
+    reviewer = _signed(action.reviewer)
+    clog = open_corrections()
+    try:
+        sector = _tag_or_404(clog, sector_id)
+        if sector["kind"] not in _SECTOR_KINDS:
+            raise HTTPException(status_code=404, detail="This sector does not exist.")
+        if sector["status"] != "active":
+            raise HTTPException(status_code=409, detail=f"The sector “{sector['label']}” is retired. Restore it first.")
+        with clog:
+            done = corrections_db.set_reference_tag_mark(clog, tag_id=sector_id, mark=SECTOR_APART, on=action.apart, by=reviewer)
+        return {"ok": True, "result": done}
+    finally:
+        clog.close()
+
+
+def _sector_periods(years: list[int], span: int = SECTOR_TABLE_SPAN) -> list[tuple[int, int]]:
+    """The columns of the table by period: stretches of ``span`` years on round numbers,
+    the first and the last cut to the years the contracts have. A first or last stretch of
+    fewer than ten years is joined to its neighbour (1445-1449 to 1450-1499, 1800-1808 to
+    1750-1799)."""
+    if not years:
+        return []
+    first, last = min(years), max(years)
+    starts = list(range(first - first % span, last + 1, span))
+    edges = [(max(a, first), min(a + span - 1, last)) for a in starts]
+    if len(edges) > 1 and edges[0][1] - edges[0][0] + 1 < 10:
+        edges[1] = (edges[0][0], edges[1][1])
+        edges.pop(0)
+    if len(edges) > 1 and edges[-1][1] - edges[-1][0] + 1 < 10:
+        edges[-2] = (edges[-2][0], edges[-1][1])
+        edges.pop()
+    return edges
+
+
+@app.get("/api/db/reference/{kind}/sectors/table")
+def db_reference_sectors_table(kind: str) -> dict[str, Any]:
+    """The contracts of each sector by period of registration. It counts what is ticked and
+    placed, nothing more: a contract is counted in a sector when its phrase is stated to
+    belong under a group that a person placed under that sector, and once in each sector it
+    is counted in. The lines under the sectors say how many contracts with a phrase there
+    are, how many are in no sector, and how many are in more than one. ``without_apart``
+    counts the contracts with a phrase that are not only in a sector shown apart: the base
+    for shares that leave such a sector out. A contract without a year of registration is
+    in the totals and in no period."""
+    work = _TagWork(kind)
+    board = _sector_board(kind, work=work)
+    sectors = [s for s in board["sectors"] if s["status"] == "active"]
+    sector_of = {g["tag_id"]: g["sector"]["sector_id"] for g in board["groups"] if g["sector"]}
+    counted: dict[int, set[str]] = {}      # contract -> the sectors it is counted in
+    for tag_id, sector_id in sector_of.items():
+        for row in work.statements(tag_id):
+            if row["rel"] == "belongs" and not row["needs_look"]:
+                for cid in work.contracts.get(row["term_id"], ()):
+                    counted.setdefault(cid, set()).add(sector_id)
+    with_phrase = set().union(*work.contracts.values()) if work.contracts else set()
+    connection = open_db()
+    try:
+        year_of = {}
+        for r in connection.execute("SELECT contract_id, registration_date FROM contract WHERE is_deleted = 0"):
+            d = str(r["registration_date"] or "")
+            if int(r["contract_id"]) in with_phrase and len(d) >= 4 and d[:4].isdigit() and int(d[:4]) > 0:
+                year_of[int(r["contract_id"])] = int(d[:4])
+    finally:
+        connection.close()
+    edges = _sector_periods(list(year_of.values()))
+
+    def line(cids: set[int]) -> dict[str, Any]:
+        by = [0] * len(edges)
+        for cid in cids:
+            year = year_of.get(cid)
+            if year is not None:
+                by[next(i for i, (a, b) in enumerate(edges) if a <= year <= b)] += 1
+        return {"contracts": len(cids), "by_period": by}
+
+    apart_ids = {s["tag_id"] for s in sectors if s["apart"]}
+    rows = []
+    for s in sectors:
+        cids = {cid for cid, found in counted.items() if s["tag_id"] in found}
+        rows.append({"sector_id": s["tag_id"], "label": s["label"], "apart": s["apart"], "groups": len(s["groups"]), **line(cids)})
+    rows.sort(key=lambda r: (r["apart"], -r["contracts"], _lookup_norm(r["label"]), r["sector_id"]))
+    only_apart = {cid for cid, found in counted.items() if found <= apart_ids}
+    return {
+        "kind": kind,
+        "periods": [{"from": a, "to": b} for a, b in edges],
+        "rows": rows,
+        "with_phrase": line(with_phrase),
+        "without_apart": line(with_phrase - only_apart),
+        "in_a_sector": line(set(counted)),
+        "in_no_sector": line(with_phrase - set(counted)),
+        "in_several": line({cid for cid, found in counted.items() if len(found) > 1}),
+        "undated": len(with_phrase) - len(year_of),
+    }
 
 
 class SectorPlacement(BaseModel):

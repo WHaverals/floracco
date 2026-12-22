@@ -414,6 +414,24 @@ export function createReferenceSector(
   return request(`/api/db/reference/${kind}/sectors`, { method: "POST", body: JSON.stringify(body) });
 }
 
+/** The contracts of each sector by period of registration. */
+export function loadReferenceSectorsTable(
+  kind: import("./types").ReferenceKind,
+): Promise<import("./types").ReferenceSectorsTable> {
+  return request(`/api/db/reference/${kind}/sectors/table`);
+}
+
+/** Say that a sector is shown apart from the others in tables, or take that back. */
+export function setReferenceSectorApart(
+  sectorId: string,
+  body: { reviewer: string; apart: boolean },
+): Promise<{ ok: boolean; result: "set" | "withdrawn" | "unchanged" }> {
+  return request(`/api/db/reference/sector/${encodeURIComponent(sectorId)}/apart`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 /** State under which sector groups stand: one signed row per group, all or none. A null sector withdraws. */
 export function placeReferenceSectors(
   kind: import("./types").ReferenceKind,

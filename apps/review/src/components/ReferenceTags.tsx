@@ -6,6 +6,7 @@ import {
   createReferenceTag,
   loadReferenceSector,
   loadReferenceSectors,
+  loadReferenceSectorsTable,
   loadReferenceTag,
   loadReferenceTagWorklist,
   loadReferenceTags,
@@ -13,6 +14,7 @@ import {
   placeReferenceSectors,
   revokeReferenceTagLink,
   rewordReferenceTag,
+  setReferenceSectorApart,
   setReferenceTagRetired,
   stateReferenceTagPhrases,
 } from "../api";
@@ -23,6 +25,7 @@ import DefinitionText from "./DefinitionText";
 import type {
   ReferenceSectorResponse,
   ReferenceSectorsResponse,
+  ReferenceSectorsTable,
   ReferenceTagResponse,
   ReferenceTagStatement,
   ReferenceTagWorklistLine,
@@ -51,15 +54,17 @@ export function tagsPath(
     opening?: boolean;
     retired?: boolean;
     left?: boolean;
-    /** The sectors over the tags: the board, or one sector's page. */
+    /** The sectors over the tags: the board, one sector's page, or the table by period. */
     sectors?: boolean;
     sector?: string | null;
+    table?: boolean;
   } = {},
 ): string {
   const query = new URLSearchParams({ view: "tags" });
   if (opts.sectors) {
     query.set("sectors", "1");
     if (opts.sector) query.set("sector", opts.sector);
+    else if (opts.table) query.set("table", "1");
     if (opts.retired) query.set("retired", "1");
     return `/reference/activity?${query.toString()}`;
   }
@@ -91,6 +96,7 @@ export function useReferenceTags(active: boolean) {
   // the sectors over the tags: ?sectors=1 is the board, ?sector= one sector's page
   const sectorsMode = active && searchParams.get("sectors") === "1";
   const sectorId = sectorsMode ? searchParams.get("sector") : null;
+  const tableMode = sectorsMode && !sectorId && searchParams.get("table") === "1";
   const tagId = active && !sectorsMode ? searchParams.get("tag") : null;
   const work = tagId !== null && searchParams.get("work") === "1";
   const unused = work && searchParams.get("unused") === "1";
@@ -120,6 +126,8 @@ export function useReferenceTags(active: boolean) {
   const [sectors, setSectors] = useState<ReferenceSectorsResponse | null>(null);
   const [sectorsError, setSectorsError] = useState("");
   const [sector, setSector] = useState<ReferenceSectorResponse | null>(null);
+  const [table, setTable] = useState<ReferenceSectorsTable | null>(null);
+  const [tableError, setTableError] = useState("");
   const [sectorMissing, setSectorMissing] = useState(false);
   const [reviewer, setReviewer] = useState(() => localStorage.getItem("floracco_reviewer") ?? "");
   const [busy, setBusy] = useState(false);
@@ -131,6 +139,7 @@ export function useReferenceTags(active: boolean) {
   const beginLeft = useLatest();
   const beginSectors = useLatest();
   const beginSector = useLatest();
+  const beginTable = useLatest();
 
   useEffect(() => {
     if (!active) return;
@@ -222,6 +231,19 @@ export function useReferenceTags(active: boolean) {
       .catch((e: Error) => fresh() && setSectorsError(e.message));
   }, [active, retired, saved, beginSectors]);
 
+  // The table by period, read when it is on screen and again after a statement.
+  useEffect(() => {
+    if (!tableMode) return;
+    const fresh = beginTable();
+    loadReferenceSectorsTable("activity")
+      .then((res) => {
+        if (!fresh()) return;
+        setTable(res);
+        setTableError("");
+      })
+      .catch((e: Error) => fresh() && setTableError(e.message));
+  }, [tableMode, saved, beginTable]);
+
   const shownSector = useRef<string | null>(null);
   useEffect(() => {
     setSectorMissing(false);
@@ -295,6 +317,10 @@ export function useReferenceTags(active: boolean) {
     sectorsError,
     sector,
     sectorMissing,
+    tableMode,
+    table,
+    tableError,
+    openTable: () => navigate(tagsPath({ sectors: true, table: true, retired })),
     openSectors: () => navigate(tagsPath({ sectors: true, retired })),
     openSector: (id: string) => navigate(tagsPath({ sectors: true, sector: id, retired })),
     openTag: (id: string) => navigate(tagsPath({ tag: id, retired })),
@@ -309,7 +335,7 @@ export function useReferenceTags(active: boolean) {
     setRetired: (value: boolean) =>
       navigate(
         sectorsMode
-          ? tagsPath({ sectors: true, sector: sectorId, retired: value })
+          ? tagsPath({ sectors: true, sector: sectorId, table: tableMode, retired: value })
           : tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value, left }),
         { replace: true },
       ),
@@ -339,9 +365,17 @@ function SectorsRail({ t }: { t: TagsState }) {
     <>
       <div className="ref-tags-rail-head">
         <LevelSwitch t={t} />
-        <button type="button" className={t.sectorId ? "ref-word-review" : "ref-word-review is-active"} onClick={t.openSectors}>
+        <button
+          type="button"
+          className={t.sectorId || t.tableMode ? "ref-word-review" : "ref-word-review is-active"}
+          onClick={t.openSectors}
+        >
           All sectors
           <span className="ref-word-review-count">board</span>
+        </button>
+        <button type="button" className={t.tableMode ? "ref-word-review is-active" : "ref-word-review"} onClick={t.openTable}>
+          By period
+          <span className="ref-word-review-count">table</span>
         </button>
         {t.sectors && t.sectors.retired_total > 0 && (
           <label className="db-show-hidden" title="Also list the sectors that were retired">
@@ -1368,6 +1402,158 @@ function SectorsBoard({ t }: { t: TagsState }) {
   );
 }
 
+const periodLabel = (p: { from: number; to: number }) => (p.from === p.to ? String(p.from) : `${p.from}–${p.to}`);
+
+/** Contracts by sector and period of registration: what is ticked and placed, counted. */
+function SectorsTable({ t }: { t: TagsState }) {
+  const data = t.table;
+  // counts, or each cell as a share of the contracts of its period
+  const [show, setShow] = useState<"count" | "share" | "share_without">("count");
+  if (!data) {
+    return (
+      <div className="ref-overview">
+        <p className="eyebrow">Economic activities</p>
+        <h2>Contracts by sector and period</h2>
+        <p className={t.tableError ? "error-text" : "muted"}>{t.tableError || "Loading…"}</p>
+      </div>
+    );
+  }
+  const apartRows = data.rows.filter((r) => r.apart);
+  const mainRows = data.rows.filter((r) => !r.apart);
+  const mode = show === "share_without" && apartRows.length === 0 ? "share" : show;
+  const base = mode === "share_without" ? data.without_apart : data.with_phrase;
+  const cell = (n: number, of: number, counted = false) => {
+    if (mode === "count" || counted) return n === 0 ? <span className="ref-sector-zero">·</span> : n.toLocaleString();
+    if (n === 0 || of === 0) return <span className="ref-sector-zero">·</span>;
+    const pct = (100 * n) / of;
+    return <span title={`${n.toLocaleString()} of ${of.toLocaleString()}`}>{pct < 0.5 ? "<1%" : `${Math.round(pct)}%`}</span>;
+  };
+  const row = (
+    key: string,
+    name: ReactNode,
+    line: { contracts: number; by_period: number[] },
+    counted = false, // a row given in contracts whatever the switch says
+  ) => (
+    <tr key={key}>
+      <th scope="row">{name}</th>
+      {line.by_period.map((n, i) => (
+        <td key={i}>{cell(n, base.by_period[i], counted)}</td>
+      ))}
+      <td className="ref-sector-total">{cell(line.contracts, base.contracts, counted)}</td>
+    </tr>
+  );
+  const apartNames = apartRows.map((r) => r.label).join(", ");
+  const empty = data.in_a_sector.contracts === 0;
+  return (
+    <div className="ref-overview ref-sector-table-pane">
+      <p className="eyebrow">Economic activities</p>
+      <h2>Contracts by sector and period</h2>
+      <p className="muted ref-note ref-words-note">
+        A contract is counted in a sector when its phrase is ticked under a tag of that sector. The periods are the years
+        in which the contracts were registered.
+      </p>
+      <p className="muted ref-note">
+        {data.in_a_sector.contracts.toLocaleString()} of the {data.with_phrase.contracts.toLocaleString()} contracts with
+        a phrase are counted in a sector.
+        {data.in_several.contracts > 0 &&
+          ` ${data.in_several.contracts.toLocaleString()} of them ${
+            data.in_several.contracts === 1 ? "is" : "are"
+          } counted in more than one sector, so the rows add up to more than the total.`}
+        {data.undated > 0 &&
+          ` ${data.undated.toLocaleString()} ${data.undated === 1 ? "contract has" : "contracts have"} no year and ${
+            data.undated === 1 ? "is" : "are"
+          } in the last column only.`}
+      </p>
+      {empty ? (
+        <p className="muted">
+          No phrase is ticked under a tag that has a sector yet. The table fills as phrases are ticked.
+        </p>
+      ) : (
+        <>
+          <div className="ref-sector-show">
+            <button type="button" className={mode === "count" ? "is-active" : undefined} onClick={() => setShow("count")}>
+              Contracts
+            </button>
+            <button type="button" className={mode === "share" ? "is-active" : undefined} onClick={() => setShow("share")}>
+              Share of the period
+            </button>
+            {apartRows.length > 0 && (
+              <button
+                type="button"
+                className={mode === "share_without" ? "is-active" : undefined}
+                onClick={() => setShow("share_without")}
+              >
+                Share, without {apartNames}
+              </button>
+            )}
+          </div>
+          {mode !== "count" && (
+            <p className="muted ref-note">
+              {mode === "share"
+                ? "Each figure is a share of all the contracts of the period that have a phrase."
+                : `Each figure is a share of the contracts of the period that have a phrase, leaving out those counted only under ${apartNames}. The row of ${apartNames} gives contracts.`}
+            </p>
+          )}
+          <div className="ref-sector-table-wrap">
+            <table className="ref-sector-table">
+              <thead>
+                <tr>
+                  <th scope="col">Sector</th>
+                  {data.periods.map((p) => (
+                    <th key={p.from} scope="col">
+                      {periodLabel(p)}
+                    </th>
+                  ))}
+                  <th scope="col" className="ref-sector-total">
+                    All years
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {mainRows.map((r) =>
+                  row(
+                    r.sector_id,
+                    <button type="button" className="link-like" onClick={() => t.openSector(r.sector_id)}>
+                      {r.label}
+                    </button>,
+                    r,
+                  ),
+                )}
+              </tbody>
+              {apartRows.length > 0 && (
+                <tbody className="ref-sector-apart">
+                  {apartRows.map((r) =>
+                    row(
+                      r.sector_id,
+                      <button type="button" className="link-like" onClick={() => t.openSector(r.sector_id)}>
+                        {r.label}
+                      </button>,
+                      r,
+                      // left out of the base, so its own row is given in contracts
+                      mode === "share_without",
+                    ),
+                  )}
+                </tbody>
+              )}
+              <tfoot>
+                {row("none", "In no sector yet", data.in_no_sector)}
+                {data.in_several.contracts > 0 && row("several", "In more than one sector", data.in_several)}
+                <tr className="ref-sector-base">
+                  <th scope="row">{mode === "share_without" ? "Contracts the shares are taken of" : "Contracts with a phrase"}</th>
+                  {base.by_period.map((n, i) => (
+                    <td key={i}>{n.toLocaleString()}</td>
+                  ))}
+                  <td className="ref-sector-total">{base.contracts.toLocaleString()}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** One sector: its definition and the tags in it. */
 function SectorPage({ t, detail }: { t: TagsState; detail: ReferenceSectorResponse }) {
   const [rewording, setRewording] = useState(false);
@@ -1409,7 +1595,23 @@ function SectorPage({ t, detail }: { t: TagsState; detail: ReferenceSectorRespon
         >
           {retired ? "Restore" : "Retire"}
         </button>
+        {!retired && (
+          <button
+            type="button"
+            className="pill-button"
+            disabled={t.busy || !signed}
+            title={
+              signed
+                ? "In the table by period a sector shown apart is listed under the others, and shares can be read with it or without it."
+                : "Type your initials first"
+            }
+            onClick={() => t.act((reviewer) => setReferenceSectorApart(detail.tag_id, { reviewer, apart: !detail.apart }))}
+          >
+            {detail.apart ? "Show with the others" : "Show apart in the table"}
+          </button>
+        )}
       </div>
+      {detail.apart && <p className="muted ref-note">Shown apart in the table by period.</p>}
       {rewording && (
         <TagWordingForm
           t={t}
@@ -1459,9 +1661,10 @@ export function TagsPane({ t, openPhrase }: { t: TagsState; openPhrase: (id: num
   useEffect(() => {
     t.clearActionError();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t.tagId, t.work, t.sectorsMode, t.sectorId]);
+  }, [t.tagId, t.work, t.sectorsMode, t.sectorId, t.tableMode]);
 
   if (t.sectorsMode) {
+    if (t.tableMode) return <SectorsTable t={t} />;
     if (!t.sectorId) return <SectorsBoard t={t} />;
     if (t.sector) return <SectorPage t={t} detail={t.sector} />;
     return (

@@ -463,6 +463,8 @@ export type ReferenceSectorOfGroup = { sector_id: string; label: string; by: str
 export type ReferenceSectorGroup = { tag_id: string; label: string; phrases: number; contracts: number };
 
 export type ReferenceSectorListItem = ReferenceTag & {
+  /** Shown under the other sectors in tables, on a person's word. */
+  apart: boolean;
   groups: ReferenceSectorGroup[];
   /** Phrases ticked into its groups, and their live contracts, each once. */
   phrases: number;
@@ -485,6 +487,25 @@ export type ReferenceSectorsResponse = {
 };
 
 export type ReferenceSectorResponse = ReferenceSectorListItem & { history: ReferenceTagResponse["history"] };
+
+/** A count of contracts, in all and per period of registration. */
+export type ReferenceSectorLine = { contracts: number; by_period: number[] };
+
+/** The contracts of each sector by period: what is ticked and placed, counted. */
+export type ReferenceSectorsTable = {
+  kind: ReferenceKind;
+  periods: { from: number; to: number }[];
+  /** The sectors by size, those shown apart after the others. */
+  rows: (ReferenceSectorLine & { sector_id: string; label: string; apart: boolean; groups: number })[];
+  with_phrase: ReferenceSectorLine;
+  /** Contracts with a phrase that are not only in a sector shown apart. */
+  without_apart: ReferenceSectorLine;
+  in_a_sector: ReferenceSectorLine;
+  in_no_sector: ReferenceSectorLine;
+  in_several: ReferenceSectorLine;
+  /** Contracts with a phrase and no year of registration: in the totals only. */
+  undated: number;
+};
 
 /* What people have stated about one phrase, for its own page. */
 export type ReferenceTermAbout = {

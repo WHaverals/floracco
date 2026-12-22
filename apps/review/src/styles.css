@@ -3225,6 +3225,109 @@ progress {
   white-space: nowrap;
 }
 
+/* Contracts by sector and period: the pane takes the width the table needs. */
+.ref-overview.ref-sector-table-pane {
+  max-width: 1080px;
+}
+
+.ref-sector-table-pane > .ref-note {
+  max-width: 660px;
+}
+
+/* Counts or shares: a quiet switch above the table. */
+.ref-sector-show {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0 6px;
+}
+
+.ref-sector-show button {
+  background: #fffaf3;
+  border: 1px solid #d8c7ac;
+  border-radius: 999px;
+  color: #4a3f35;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.84rem;
+  padding: 5px 13px;
+}
+
+.ref-sector-show button.is-active {
+  background: #7a4a26;
+  border-color: #7a4a26;
+  color: #fbf4e9;
+}
+
+.ref-sector-table-wrap {
+  margin-top: 8px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ref-sector-table {
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+
+.ref-sector-table th,
+.ref-sector-table td {
+  border-top: 1px solid #e6dccb;
+  padding: 6px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ref-sector-table thead th {
+  border-top: 0;
+  color: #6f6052;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.ref-sector-table th[scope="row"],
+.ref-sector-table thead th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.ref-sector-table th[scope="row"] {
+  font-weight: 500;
+}
+
+.ref-sector-table tbody th .link-like {
+  font-weight: 600;
+  text-align: left;
+}
+
+.ref-sector-table .ref-sector-total {
+  border-left: 1px solid #d8c7ac;
+  font-weight: 600;
+}
+
+.ref-sector-zero {
+  color: #c2b39c;
+}
+
+/* A sector shown apart, and the lines that sum up: under a heavier rule. */
+.ref-sector-table .ref-sector-apart tr:first-child > *,
+.ref-sector-table tfoot tr:first-child > * {
+  border-top: 2px solid #cdbb9c;
+}
+
+.ref-sector-table tfoot th,
+.ref-sector-table tfoot td {
+  color: #6f6052;
+}
+
+.ref-sector-table .ref-sector-base > * {
+  color: #2e2620;
+  font-weight: 600;
+}
+
 /* The picker takes the sector's whole name; who placed the tag stands under it. */
 .ref-sector-pick {
   display: flex;

@@ -167,11 +167,11 @@ def log_counts(path: Path) -> dict[str, Any]:
         # Tags on phrases joined the log the same day, with the same tolerance for older logs.
         tags = {r[0] for r in conn.execute(
             "select name from sqlite_master where type='table' and name in "
-            "('reference_tag', 'reference_tag_event', 'reference_tag_link', 'reference_tag_parent')")}
+            "('reference_tag', 'reference_tag_event', 'reference_tag_link', 'reference_tag_parent', 'reference_tag_mark')")}
         word_counts.update({"tags_in_use": None, "tags_by_status_author": None, "tag_history_steps": None,
                             "tag_statements_active": None, "tag_statements_by_rel_status_author": None,
                             "sectors_in_use": None, "sector_placements_active": None,
-                            "sector_placements_by_status_author": None})
+                            "sector_placements_by_status_author": None, "tag_marks_active": None})
         if "reference_tag" in tags:
             # a sector is a row of reference_tag of a kind of its own (activity_sector)
             word_counts["tags_in_use"] = scalar(
@@ -185,6 +185,10 @@ def log_counts(path: Path) -> dict[str, Any]:
             latest.append(scalar("select max(revoked_at) from reference_tag_parent"))
             word_counts["sector_placements_active"] = scalar("select count(*) from reference_tag_parent where status='active'")
             word_counts["sector_placements_by_status_author"] = tally("select status, created_by from reference_tag_parent")
+        if "reference_tag_mark" in tags:
+            latest.append(scalar("select max(created_at) from reference_tag_mark"))
+            latest.append(scalar("select max(revoked_at) from reference_tag_mark"))
+            word_counts["tag_marks_active"] = scalar("select count(*) from reference_tag_mark where status='active'")
         if "reference_tag_event" in tags:
             latest.append(scalar("select max(at) from reference_tag_event"))
             word_counts["tag_history_steps"] = scalar("select count(*) from reference_tag_event")
@@ -352,7 +356,7 @@ def write_readme(folder: Path, manifest: dict[str, Any]) -> None:
         f"  word notes (reference_word_note): {counts.get('word_notes_active')} active  by status/author: {counts.get('word_notes_by_status_author')}",
         f"  tags (reference_tag): {counts.get('tags_in_use')} in use  by status/author: {counts.get('tags_by_status_author')}  history steps: {counts.get('tag_history_steps')}",
         f"  tag statements (reference_tag_link): {counts.get('tag_statements_active')} active  by statement/status/author: {counts.get('tag_statements_by_rel_status_author')}",
-        f"  sectors: {counts.get('sectors_in_use')} in use  groups placed under one (reference_tag_parent): {counts.get('sector_placements_active')}  by status/author: {counts.get('sector_placements_by_status_author')}",
+        f"  sectors: {counts.get('sectors_in_use')} in use  groups placed under one (reference_tag_parent): {counts.get('sector_placements_active')}  by status/author: {counts.get('sector_placements_by_status_author')}  shown apart (reference_tag_mark): {counts.get('tag_marks_active')}",
         f"  latest human activity: {counts.get('latest_activity_utc')}",
         "",
         "VERIFIED FOR THIS FOLDER",

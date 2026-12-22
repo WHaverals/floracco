@@ -224,6 +224,21 @@ CREATE TABLE IF NOT EXISTS reference_tag_parent (
 CREATE INDEX IF NOT EXISTS ix_reftagparent_parent ON reference_tag_parent(parent_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_reftagparent_standing ON reference_tag_parent(tag_id, scheme) WHERE status='active';
 
+-- A mark a person sets on a tag or a sector: signed, dated, withdrawable, one standing row per
+-- tag and mark. 'apart': a sector that tables show under the others and can leave out of the
+-- base of their shares (trade that names no business).
+CREATE TABLE IF NOT EXISTS reference_tag_mark (
+  mark_id     TEXT PRIMARY KEY,
+  tag_id      TEXT NOT NULL REFERENCES reference_tag(tag_id),
+  mark        TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  revoked_by  TEXT,
+  revoked_at  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_reftagmark_standing ON reference_tag_mark(tag_id, mark) WHERE status='active';
+
 -- Immutable history for person-identity review. `reference_link` is the active
 -- projection; this records exactly what a reviewer did and what evidence they
 -- saw, including deferrals and split flags that are not links.
@@ -831,6 +846,35 @@ def set_reference_tag_parent(
         (str(uuid.uuid4()), tag_id, parent_id, scheme, reason, by, at),
     )
     return "placed"
+
+
+def active_reference_tag_marks(conn: sqlite3.Connection, mark: str) -> dict[str, dict[str, Any]]:
+    """The tags that carry a mark now, each with who set it and when."""
+    rows = conn.execute("SELECT * FROM reference_tag_mark WHERE mark=? AND status='active'", (mark,)).fetchall()
+    return {r["tag_id"]: dict(r) for r in rows}
+
+
+def set_reference_tag_mark(conn: sqlite3.Connection, *, tag_id: str, mark: str, on: bool, by: str) -> str:
+    """Set a mark on a tag or take it off, inside the caller's transaction. The row of a
+    mark taken off is kept, marked withdrawn. Says what was done: "set", "withdrawn", or
+    "unchanged"."""
+    at = now_iso()
+    standing = conn.execute(
+        "SELECT mark_id FROM reference_tag_mark WHERE tag_id=? AND mark=? AND status='active'", (tag_id, mark)
+    ).fetchone()
+    if bool(standing) == on:
+        return "unchanged"
+    if standing:
+        conn.execute(
+            "UPDATE reference_tag_mark SET status='revoked', revoked_by=?, revoked_at=? WHERE mark_id=?",
+            (by, at, standing["mark_id"]),
+        )
+        return "withdrawn"
+    conn.execute(
+        "INSERT INTO reference_tag_mark (mark_id, tag_id, mark, status, created_by, created_at) VALUES (?,?,?, 'active', ?,?)",
+        (str(uuid.uuid4()), tag_id, mark, by, at),
+    )
+    return "set"
 
 
 def append_person_review_event(
