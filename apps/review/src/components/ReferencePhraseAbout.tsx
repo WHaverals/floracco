@@ -74,6 +74,8 @@ export default function ReferencePhraseAbout({
     act((initials) => stateReferenceTagPhrases(tagId, { reviewer: initials, rel, term_ids: [termId], via }));
   const standing = new Set(data.statements.filter((s) => !s.needs_look).map((s) => s.tag_id));
   const free = data.tags.filter((tag) => !standing.has(tag.tag_id));
+  // the heading counts the tags this phrase stands under; "stated not to belong" is a line, not a tag
+  const under = data.statements.filter((s) => s.rel === "belongs" && !s.needs_look).length;
   const noted = data.words.filter((w) => w.notes.length > 0);
 
   return (
@@ -99,7 +101,7 @@ export default function ReferencePhraseAbout({
 
       {showTags && (
         <div className="ref-term-block">
-          <p className="ref-block-label">Tags{data.statements.length ? ` (${data.statements.length})` : ""}</p>
+          <p className="ref-block-label">Tags{under ? ` (${under})` : ""}</p>
           {data.statements.map((s) => (
             <p key={s.link_id} className="ref-word-different">
               {s.rel === "does_not_belong" && <span className="muted">stated not to belong under</span>}

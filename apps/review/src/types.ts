@@ -337,7 +337,7 @@ export type ReferenceActivityOverview = {
     undated: { contracts: number; negozio: number; esercizio: number };
     forms: { negozio: string[]; esercizio: string[] };
   };
-  tags: { tags: number; contracts_tagged: number; phrases_tagged: number; to_look_at: number } | null;
+  tags: { tags: number; contracts_tagged: number; phrases_tagged: number; to_look_at: number; undecided: number } | null;
 };
 
 export type ReferencePrintPointer = {
@@ -389,8 +389,10 @@ export type ReferenceTagListItem = ReferenceTag & {
   contracts: number;
   does_not_belong: number;
   needs_look: number;
-  /** Phrases that wait for a person: a changed wording, a linked spelling without a statement, a phrase a kept search lists. */
+  /** Something changed after a decision: a ticked phrase reads differently now, or a linked spelling has no statement. */
   to_look_at: number;
+  /** Phrases that the searches this tag has used list, without a statement. */
+  undecided: number;
 };
 
 export type ReferenceTagsResponse = {
@@ -450,7 +452,39 @@ export type ReferenceTagResponse = ReferenceTag & {
   /** The searches kept with the standing statements; `undecided`: phrases each lists today without a statement. */
   searches: { via: string; typed: string; opening: boolean; statements: number; undecided: number }[];
   linked_statements: number;
+  /** The sector this group stands under, with who placed it and when; null under none. */
+  sector: ReferenceSectorOfGroup | null;
 };
+
+/** A sector stands over the groups (tags). A group stands under one sector, by a person's
+ *  signed statement; phrases reach a sector only through the groups they stand under. */
+export type ReferenceSectorOfGroup = { sector_id: string; label: string; by: string; at: string; reason: string | null };
+
+export type ReferenceSectorGroup = { tag_id: string; label: string; phrases: number; contracts: number };
+
+export type ReferenceSectorListItem = ReferenceTag & {
+  groups: ReferenceSectorGroup[];
+  /** Phrases ticked into its groups, and their live contracts, each once. */
+  phrases: number;
+  contracts: number;
+};
+
+export type ReferenceSectorsResponse = {
+  kind: ReferenceKind;
+  sectors: ReferenceSectorListItem[];
+  /** Every group in use, largest first, with the sector it stands under. */
+  groups: (ReferenceSectorGroup & { sector: ReferenceSectorOfGroup | null })[];
+  retired_total: number;
+  coverage: {
+    groups: number;
+    groups_placed: number;
+    contracts_with_phrase: number;
+    contracts_in_a_sector: number;
+    contracts_in_several_sectors: number;
+  };
+};
+
+export type ReferenceSectorResponse = ReferenceSectorListItem & { history: ReferenceTagResponse["history"] };
 
 /* What people have stated about one phrase, for its own page. */
 export type ReferenceTermAbout = {

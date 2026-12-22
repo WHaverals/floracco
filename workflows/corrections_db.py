@@ -204,6 +204,26 @@ CREATE INDEX IF NOT EXISTS ix_reftaglink_term ON reference_tag_link(term_id, sta
 -- One standing statement per phrase and tag; a new one replaces it (the old row stays, revoked).
 CREATE UNIQUE INDEX IF NOT EXISTS ux_reftaglink_standing ON reference_tag_link(tag_id, term_id) WHERE status='active';
 
+-- A tag under a tag of a second list: a group of phrases under a sector. The sector is a
+-- row of reference_tag too, of a kind of its own (activity_sector), so nothing that reads
+-- the groups of a vocabulary sees it. `scheme` is that kind: a group stands under one
+-- sector of a scheme, and a new placement replaces the standing one (the old row stays,
+-- revoked).
+CREATE TABLE IF NOT EXISTS reference_tag_parent (
+  link_id     TEXT PRIMARY KEY,
+  tag_id      TEXT NOT NULL REFERENCES reference_tag(tag_id),   -- the group
+  parent_id   TEXT NOT NULL REFERENCES reference_tag(tag_id),   -- the sector it stands under
+  scheme      TEXT NOT NULL,                                     -- the sector's kind
+  reason      TEXT,
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked')),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  revoked_by  TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_reftagparent_parent ON reference_tag_parent(parent_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_reftagparent_standing ON reference_tag_parent(tag_id, scheme) WHERE status='active';
+
 -- Immutable history for person-identity review. `reference_link` is the active
 -- projection; this records exactly what a reviewer did and what evidence they
 -- saw, including deferrals and split flags that are not links.
@@ -773,6 +793,44 @@ def active_reference_tag_links(conn: sqlite3.Connection, kind: str) -> list[dict
         (kind,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def active_reference_tag_parents(conn: sqlite3.Connection, scheme: str) -> list[dict[str, Any]]:
+    """Every standing placement of a scheme: which group stands under which sector, by whom
+    and since when. Oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM reference_tag_parent WHERE scheme=? AND status='active' ORDER BY created_at, rowid", (scheme,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_reference_tag_parent(
+    conn: sqlite3.Connection, *, tag_id: str, parent_id: str | None, scheme: str, by: str, reason: str | None = None
+) -> str:
+    """Place a group under a sector of a scheme, or under none (``parent_id`` None), inside
+    the caller's transaction. A group stands under one sector: the standing placement is
+    kept, marked withdrawn by the same hand. Says what was done: "placed", "withdrawn", or
+    "unchanged" when the group already stands there."""
+    at = now_iso()
+    standing = conn.execute(
+        "SELECT link_id, parent_id FROM reference_tag_parent WHERE tag_id=? AND scheme=? AND status='active'",
+        (tag_id, scheme),
+    ).fetchone()
+    if (standing["parent_id"] if standing else None) == parent_id:
+        return "unchanged"
+    if standing:
+        conn.execute(
+            "UPDATE reference_tag_parent SET status='revoked', revoked_by=?, revoked_at=? WHERE link_id=?",
+            (by, at, standing["link_id"]),
+        )
+    if parent_id is None:
+        return "withdrawn"
+    conn.execute(
+        """INSERT INTO reference_tag_parent (link_id, tag_id, parent_id, scheme, reason, status, created_by, created_at)
+           VALUES (?,?,?,?,?, 'active', ?,?)""",
+        (str(uuid.uuid4()), tag_id, parent_id, scheme, reason, by, at),
+    )
+    return "placed"
 
 
 def append_person_review_event(

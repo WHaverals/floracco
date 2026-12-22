@@ -18,7 +18,14 @@ import {
 import { isToolHidden } from "../features";
 import { useLatest } from "../utils/latest";
 import { fmtContracts, fmtDay, fmtPhrases, fmtYears } from "../utils/referenceFormat";
-import { TagsPane, TagsRail, tagsPath, useReferenceTags } from "../components/ReferenceTags";
+import {
+  TagsPane,
+  TagsRail,
+  tagsPath,
+  TO_LOOK_AT_MEANS,
+  UNDECIDED_MEANS,
+  useReferenceTags,
+} from "../components/ReferenceTags";
 import ReferencePhraseAbout from "../components/ReferencePhraseAbout";
 import PlaceMap from "../components/PlaceMap";
 import CopyLinkButton from "../components/CopyLinkButton";
@@ -1409,7 +1416,16 @@ function ActivityOverview({
               <button type="button" className="pill-button" onClick={openTags}>
                 {tags.tags === 0 ? "Open Tags" : "See the groups"}
               </button>
-              {tags.to_look_at > 0 && <span className="muted">{tags.to_look_at.toLocaleString()} to look at</span>}
+              {tags.undecided > 0 && (
+                <span className="muted" title={UNDECIDED_MEANS}>
+                  {tags.undecided.toLocaleString()} undecided
+                </span>
+              )}
+              {tags.to_look_at > 0 && (
+                <span className="muted" title={TO_LOOK_AT_MEANS}>
+                  {tags.to_look_at.toLocaleString()} to look at
+                </span>
+              )}
             </span>
           </div>
         )}

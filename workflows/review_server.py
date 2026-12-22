@@ -3276,6 +3276,7 @@ def db_reference_overview(kind: str) -> dict[str, Any]:
             "contracts_tagged": tagged["coverage"]["contracts_tagged"],
             "phrases_tagged": tagged["coverage"]["phrases_tagged"],
             "to_look_at": sum(t["to_look_at"] for t in tagged["tags"]),
+            "undecided": sum(t["undecided"] for t in tagged["tags"]),
         }
     return answer
 
@@ -3521,7 +3522,7 @@ def db_reference_word_note_revoke(note_id: str, action: WordSigner) -> dict[str,
 # tags, so tags are never added together. Everything lives in corrections.db.
 REFERENCE_TAG_KINDS = ("activity",)
 TAG_LABEL_MAX = 80
-TAG_DEFINITION_MAX = 2000
+TAG_DEFINITION_MAX = 4000  # room for the marks a definition may carry: *italics* and [words](address)
 TAG_VIA_MAX = 200
 TAG_REASON_MAX = 500
 
@@ -3583,12 +3584,12 @@ def _tag_label_taken(tags: list[dict[str, Any]], label: str, *, but: str | None 
     return any(t["status"] == "active" and t["tag_id"] != but and _lookup_norm(t["label"]) == wanted for t in tags)
 
 
-def _tag_wording(label: str, definition: str) -> tuple[str, str]:
+def _tag_wording(label: str, definition: str, noun: str = "tag") -> tuple[str, str]:
     label, definition = re.sub(r"\s+", " ", label).strip(), definition.strip()
     if not label:
-        raise HTTPException(status_code=400, detail="Give the tag a name first.")
+        raise HTTPException(status_code=400, detail=f"Give the {noun} a name first.")
     if not definition:
-        raise HTTPException(status_code=400, detail="Write what belongs under the tag first.")
+        raise HTTPException(status_code=400, detail=f"Write what belongs under the {noun} first.")
     if len(label) > TAG_LABEL_MAX or len(definition) > TAG_DEFINITION_MAX:
         raise HTTPException(status_code=400, detail="The name or the definition is too long.")
     return label, definition
@@ -3865,21 +3866,25 @@ class _TagWork:
                         "undecided": listed["undecided"]["phrases"], "undecided_ids": listed["undecided_ids"]})
         return out
 
-    def attention(self, tag_id: str) -> set[int]:
-        """The phrases of a tag that wait for a person: a statement whose phrase
-        reads differently now, a linked spelling without a statement, a phrase a
-        kept search lists that carries none."""
-        waiting = {r["term_id"] for r in self.statements(tag_id) if r["needs_look"]}
-        waiting.update(r["id"] for g in self.to_settle(tag_id) for r in g["phrases"] if not r["statement"])
-        waiting.update(pid for s in self.searches(tag_id) for pid in s["undecided_ids"])
-        return waiting
+    def attention(self, tag_id: str) -> tuple[set[int], set[int]]:
+        """The phrases of a tag that wait for a person, in two kinds, each phrase
+        once. To look at: something changed after a decision (a statement whose
+        phrase reads differently now, a linked spelling without a statement).
+        Undecided: a phrase a kept search lists that carries no statement, whether
+        it was left open when the search was worked through or entered since."""
+        changed = {r["term_id"] for r in self.statements(tag_id) if r["needs_look"]}
+        changed.update(r["id"] for g in self.to_settle(tag_id) for r in g["phrases"] if not r["statement"])
+        undecided = {pid for s in self.searches(tag_id) for pid in s["undecided_ids"]} - changed
+        return changed, undecided
 
 
 @app.get("/api/db/reference/{kind}/tags")
 def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
     """The tags of a vocabulary, each with its definition and its numbers:
     phrases stated to belong, the live contracts of those phrases, phrases stated
-    not to belong, and how many phrases wait for a person (``to_look_at``).
+    not to belong, and how many phrases wait for a person: ``to_look_at``
+    (something changed after a decision) and ``undecided`` (listed by a search the
+    tag has used, without a statement).
     ``coverage`` says how many contracts with a phrase have at least one tag; it
     is not a sum over tags."""
     _tag_kind(kind)
@@ -3895,13 +3900,15 @@ def db_reference_tags(kind: str, retired: bool = False) -> dict[str, Any]:
             tags_per_phrase.update(belongs)
         elif not retired:
             continue
+        changed, undecided = work.attention(tag["tag_id"]) if tag["status"] == "active" else (set(), set())
         listed.append({
             **_tag_public(tag),
             "phrases": len(belongs),
             "contracts": len(set().union(*(contracts.get(t, set()) for t in belongs))),
             "does_not_belong": sum(1 for r in rows if r["rel"] == "does_not_belong" and not r["needs_look"]),
             "needs_look": sum(1 for r in rows if r["needs_look"]),
-            "to_look_at": len(work.attention(tag["tag_id"])) if tag["status"] == "active" else 0,
+            "to_look_at": len(changed),
+            "undecided": len(undecided),
         })
     listed.sort(key=lambda t: (t["status"] != "active", _lookup_norm(t["label"]), t["tag_id"]))
     with_phrase = set().union(*contracts.values()) if contracts else set()
@@ -3983,6 +3990,25 @@ def _tag_or_404(clog: sqlite3.Connection, tag_id: str) -> dict[str, Any]:
     return tag
 
 
+# A sector stands over the groups of a vocabulary. It is stored as a tag of a kind of its
+# own, so nothing that reads the groups (the Tags list, the counts, Find) sees it; which
+# group stands under which sector is a statement of its own (reference_tag_parent).
+SECTOR_KIND = {"activity": "activity_sector"}
+_SECTOR_KINDS = frozenset(SECTOR_KIND.values())
+
+
+def _tag_noun(tag: dict[str, Any]) -> str:
+    return "sector" if tag["kind"] in _SECTOR_KINDS else "tag"
+
+
+def _group_or_404(clog: sqlite3.Connection, tag_id: str) -> dict[str, Any]:
+    """A tag that phrases stand under. A sector is none: phrases reach it through its groups."""
+    tag = _tag_or_404(clog, tag_id)
+    if tag["kind"] in _SECTOR_KINDS:
+        raise HTTPException(status_code=404, detail="This tag does not exist.")
+    return tag
+
+
 @app.get("/api/db/reference/tag/{tag_id}")
 def db_reference_tag(tag_id: str) -> dict[str, Any]:
     """One tag: its definition, the history of its wording, and every standing
@@ -3993,8 +4019,9 @@ def db_reference_tag(tag_id: str) -> dict[str, Any]:
     phrases it lists today without a statement (``searches[].undecided``)."""
     clog = open_corrections()
     try:
-        tag = _tag_or_404(clog, tag_id)
+        tag = _group_or_404(clog, tag_id)
         events = corrections_db.reference_tag_events(clog, tag_id)
+        sector = _group_sector(clog, tag)
     finally:
         clog.close()
     work = _TagWork(tag["kind"])
@@ -4016,6 +4043,7 @@ def db_reference_tag(tag_id: str) -> dict[str, Any]:
             for s in (work.searches(tag_id) if active else [])
         ],
         "linked_statements": sum(1 for r in rows if r["via"] == TAG_VIA_LINKED and not r["needs_look"]),
+        "sector": sector,
     }
 
 
@@ -4038,7 +4066,7 @@ def db_reference_tag_worklist(tag_id: str, q: str = "", unused: bool = False, op
     for this tag, if any; one that needs a look counts as undecided."""
     clog = open_corrections()
     try:
-        tag = _tag_or_404(clog, tag_id)
+        tag = _group_or_404(clog, tag_id)
     finally:
         clog.close()
     listed = _TagWork(tag["kind"]).worklist(tag_id, q, unused, opening)
@@ -4058,7 +4086,7 @@ def db_reference_tag_reword(tag_id: str, action: TagWording) -> dict[str, Any]:
         if (tag["label"], tag["definition"]) == (label, definition):
             raise HTTPException(status_code=400, detail="The name and the definition are as they were.")
         if _tag_label_taken(corrections_db.reference_tags(clog, tag["kind"]), label, but=tag_id):
-            raise HTTPException(status_code=409, detail=f"There is already a tag called “{label}”.")
+            raise HTTPException(status_code=409, detail=f"There is already a {_tag_noun(tag)} called “{label}”.")
         corrections_db.reword_reference_tag(clog, tag_id, label=label, definition=definition, by=reviewer)
         return {"ok": True}
     finally:
@@ -4070,11 +4098,12 @@ def _tag_set_retired(tag_id: str, reviewer: str, retired: bool) -> dict[str, Any
     clog = open_corrections()
     try:
         tag = _tag_or_404(clog, tag_id)
+        noun = _tag_noun(tag)
         if not retired and _tag_label_taken(corrections_db.reference_tags(clog, tag["kind"]), tag["label"], but=tag_id):
-            raise HTTPException(status_code=409, detail=f"There is already a tag called “{tag['label']}”.")
+            raise HTTPException(status_code=409, detail=f"There is already a {noun} called “{tag['label']}”.")
         if not corrections_db.set_reference_tag_status(clog, tag_id, retired=retired, by=reviewer):
             raise HTTPException(
-                status_code=409, detail="This tag is already retired." if retired else "This tag is in use already."
+                status_code=409, detail=f"This {noun} is already retired." if retired else f"This {noun} is in use already."
             )
         return {"ok": True}
     finally:
@@ -4120,7 +4149,7 @@ def db_reference_tag_phrases(tag_id: str, action: TagPhrases) -> dict[str, Any]:
     term_ids = list(dict.fromkeys(action.term_ids))
     clog = open_corrections()
     try:
-        tag = _tag_or_404(clog, tag_id)
+        tag = _group_or_404(clog, tag_id)
         if tag["status"] != "active":
             raise HTTPException(status_code=409, detail="This tag is retired. Restore it first.")
         connection = open_db()
@@ -4168,6 +4197,184 @@ def db_reference_tag_link_revoke(link_id: str, action: WordSigner) -> dict[str, 
         if not corrections_db.revoke_reference_tag_link(clog, link_id, by=reviewer):
             raise HTTPException(status_code=404, detail="This statement no longer exists or was already withdrawn.")
         return {"ok": True}
+    finally:
+        clog.close()
+
+
+def _sector_scheme(kind: str) -> str:
+    _tag_kind(kind)
+    return SECTOR_KIND[kind]
+
+
+def _group_sector(clog: sqlite3.Connection, tag: dict[str, Any]) -> dict[str, Any] | None:
+    """The sector a group stands under, with who placed it and when; none when it stands
+    under none, or under one that was retired."""
+    scheme = SECTOR_KIND.get(tag["kind"])
+    if not scheme:
+        return None
+    for placed in corrections_db.active_reference_tag_parents(clog, scheme):
+        if placed["tag_id"] == tag["tag_id"]:
+            sector = corrections_db.reference_tag_by_id(clog, placed["parent_id"])
+            if sector and sector["status"] == "active":
+                return {"sector_id": sector["tag_id"], "label": sector["label"], "by": placed["created_by"],
+                        "at": placed["created_at"], "reason": placed["reason"]}
+    return None
+
+
+@app.get("/api/db/reference/{kind}/sectors")
+def db_reference_sectors(kind: str, retired: bool = False) -> dict[str, Any]:
+    """The sectors of a vocabulary's groups: every group in use with the sector a person
+    placed it under, and every sector with its groups. The numbers count what is ticked: the
+    phrases stated to belong under a group and their live contracts. A sector's phrases and
+    contracts are counted once however many of its groups reach them. ``coverage`` says how
+    many contracts with a phrase reach a sector and how many reach two or more; a contract
+    reaches a sector through the groups its phrase stands under. A group placed under a
+    retired sector counts as placed under none."""
+    scheme = _sector_scheme(kind)
+    clog = open_corrections()
+    try:
+        sectors = corrections_db.reference_tags(clog, scheme)
+        placements = corrections_db.active_reference_tag_parents(clog, scheme)
+    finally:
+        clog.close()
+    work = _TagWork(kind)
+    contracts = work.contracts
+    in_use = {s["tag_id"]: s for s in sectors if s["status"] == "active"}
+    standing = {p["tag_id"]: p for p in placements if p["parent_id"] in in_use}
+    groups, belongs_of = [], {}
+    for tag in work.tags:
+        if tag["status"] != "active":
+            continue
+        belongs = [r["term_id"] for r in work.statements(tag["tag_id"]) if r["rel"] == "belongs" and not r["needs_look"]]
+        belongs_of[tag["tag_id"]] = belongs
+        placed = standing.get(tag["tag_id"])
+        groups.append({
+            "tag_id": tag["tag_id"], "label": tag["label"], "phrases": len(belongs),
+            "contracts": len(set().union(*(contracts.get(t, set()) for t in belongs))),
+            "sector": {"sector_id": placed["parent_id"], "label": in_use[placed["parent_id"]]["label"],
+                       "by": placed["created_by"], "at": placed["created_at"], "reason": placed["reason"]} if placed else None,
+        })
+    groups.sort(key=lambda g: (-g["contracts"], -g["phrases"], _lookup_norm(g["label"]), g["tag_id"]))
+    listed = []
+    for sector in sectors:
+        if sector["status"] != "active" and not retired:
+            continue
+        under = [g for g in groups if g["sector"] and g["sector"]["sector_id"] == sector["tag_id"]]
+        phrases = set().union(*(belongs_of[g["tag_id"]] for g in under))
+        listed.append({
+            **_tag_public(sector),
+            "groups": [{k: g[k] for k in ("tag_id", "label", "phrases", "contracts")} for g in under],
+            "phrases": len(phrases),
+            "contracts": len(set().union(*(contracts.get(t, set()) for t in phrases))),
+        })
+    listed.sort(key=lambda t: (t["status"] != "active", _lookup_norm(t["label"]), t["tag_id"]))
+    reached: dict[int, set[str]] = {}   # phrase -> the sectors its groups stand under
+    for g in groups:
+        if g["sector"]:
+            for term_id in belongs_of[g["tag_id"]]:
+                reached.setdefault(term_id, set()).add(g["sector"]["sector_id"])
+    with_phrase = set().union(*contracts.values()) if contracts else set()
+    in_one = set().union(*(contracts.get(t, set()) for t in reached))
+    in_several = set().union(*(contracts.get(t, set()) for t, found in reached.items() if len(found) > 1))
+    return {
+        "kind": kind,
+        "sectors": listed,
+        "groups": groups,
+        "retired_total": sum(1 for s in sectors if s["status"] == "retired"),
+        "coverage": {
+            "groups": len(groups),
+            "groups_placed": sum(1 for g in groups if g["sector"]),
+            "contracts_with_phrase": len(with_phrase),
+            "contracts_in_a_sector": len(in_one),
+            # a contract has one phrase; under groups of two sectors it counts in each
+            "contracts_in_several_sectors": len(in_several),
+        },
+    }
+
+
+@app.post("/api/db/reference/{kind}/sectors")
+@serialized_write
+def db_reference_sector_create(kind: str, action: TagWording) -> dict[str, Any]:
+    """Create a sector. Like a tag it needs a name and a written definition, and a name no
+    other sector in use carries."""
+    scheme = _sector_scheme(kind)
+    reviewer = _signed(action.reviewer)
+    label, definition = _tag_wording(action.label, action.definition, "sector")
+    clog = open_corrections()
+    try:
+        if _tag_label_taken(corrections_db.reference_tags(clog, scheme), label):
+            raise HTTPException(status_code=409, detail=f"There is already a sector called “{label}”.")
+        sector_id = corrections_db.create_reference_tag(clog, kind=scheme, label=label, definition=definition, by=reviewer)
+        return {"ok": True, "sector_id": sector_id}
+    finally:
+        clog.close()
+
+
+@app.get("/api/db/reference/sector/{sector_id}")
+def db_reference_sector(sector_id: str) -> dict[str, Any]:
+    """One sector: its definition, the history of its wording, and the groups placed under it."""
+    clog = open_corrections()
+    try:
+        sector = _tag_or_404(clog, sector_id)
+        if sector["kind"] not in _SECTOR_KINDS:
+            raise HTTPException(status_code=404, detail="This sector does not exist.")
+        events = corrections_db.reference_tag_events(clog, sector_id)
+    finally:
+        clog.close()
+    kind = next(k for k, scheme in SECTOR_KIND.items() if scheme == sector["kind"])
+    listed = next(s for s in db_reference_sectors(kind, retired=True)["sectors"] if s["tag_id"] == sector_id)
+    return {**listed, "history": [{k: e[k] for k in ("event", "label", "definition", "by", "at")} for e in events]}
+
+
+class SectorPlacement(BaseModel):
+    tag_id: str
+    sector_id: str | None = None               # None: the group stands under no sector
+    reason: str = ""
+
+
+class SectorPlacements(BaseModel):
+    reviewer: str = Field(min_length=1)
+    placements: list[SectorPlacement] = Field(min_length=1, max_length=500)   # a whole board in one go
+
+
+@app.post("/api/db/reference/{kind}/sectors/place")
+@serialized_write
+def db_reference_sectors_place(kind: str, action: SectorPlacements) -> dict[str, Any]:
+    """State under which sector groups stand: one signed row per group, written together or
+    not at all. A group stands under one sector; a new statement replaces the standing one,
+    which is kept, marked withdrawn by the same hand. A group that already stands there is
+    left as it is. No sector (``sector_id`` null) withdraws the placement."""
+    scheme = _sector_scheme(kind)
+    reviewer = _signed(action.reviewer)
+    wanted = {p.tag_id: p for p in action.placements}
+    if len(wanted) != len(action.placements):
+        raise HTTPException(status_code=400, detail="A group is named twice.")
+    if any(len(p.reason.strip()) > TAG_REASON_MAX for p in action.placements):
+        raise HTTPException(status_code=400, detail="A reason is too long.")
+    clog = open_corrections()
+    try:
+        groups = {t["tag_id"]: t for t in corrections_db.reference_tags(clog, kind)}
+        sectors = {t["tag_id"]: t for t in corrections_db.reference_tags(clog, scheme)}
+        for p in action.placements:
+            group = groups.get(p.tag_id)
+            if not group:
+                raise HTTPException(status_code=404, detail="One of these groups does not exist.")
+            if group["status"] != "active":
+                raise HTTPException(status_code=409, detail=f"“{group['label']}” is retired. Restore it first.")
+            if p.sector_id is not None:
+                sector = sectors.get(p.sector_id)
+                if not sector:
+                    raise HTTPException(status_code=404, detail="One of these sectors does not exist.")
+                if sector["status"] != "active":
+                    raise HTTPException(status_code=409, detail=f"The sector “{sector['label']}” is retired. Restore it first.")
+        done = Counter()
+        with clog:
+            for p in action.placements:
+                done[corrections_db.set_reference_tag_parent(
+                    clog, tag_id=p.tag_id, parent_id=p.sector_id, scheme=scheme, by=reviewer,
+                    reason=p.reason.strip() or None,
+                )] += 1
+        return {"ok": True, "placed": done["placed"], "withdrawn": done["withdrawn"], "unchanged": done["unchanged"]}
     finally:
         clog.close()
 

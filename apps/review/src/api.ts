@@ -396,6 +396,32 @@ export function setReferenceTagRetired(
   });
 }
 
+export function loadReferenceSectors(
+  kind: import("./types").ReferenceKind,
+  retired = false,
+): Promise<import("./types").ReferenceSectorsResponse> {
+  return request(`/api/db/reference/${kind}/sectors${retired ? "?retired=true" : ""}`);
+}
+
+export function loadReferenceSector(sectorId: string): Promise<import("./types").ReferenceSectorResponse> {
+  return request(`/api/db/reference/sector/${encodeURIComponent(sectorId)}`);
+}
+
+export function createReferenceSector(
+  kind: import("./types").ReferenceKind,
+  body: { reviewer: string; label: string; definition: string },
+): Promise<{ ok: boolean; sector_id: string }> {
+  return request(`/api/db/reference/${kind}/sectors`, { method: "POST", body: JSON.stringify(body) });
+}
+
+/** State under which sector groups stand: one signed row per group, all or none. A null sector withdraws. */
+export function placeReferenceSectors(
+  kind: import("./types").ReferenceKind,
+  body: { reviewer: string; placements: { tag_id: string; sector_id: string | null; reason?: string }[] },
+): Promise<{ ok: boolean; placed: number; withdrawn: number; unchanged: number }> {
+  return request(`/api/db/reference/${kind}/sectors/place`, { method: "POST", body: JSON.stringify(body) });
+}
+
 /** State that phrases belong under a tag, or do not: one signed row per phrase. */
 export function stateReferenceTagPhrases(
   tagId: string,

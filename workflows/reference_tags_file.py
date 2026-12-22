@@ -190,8 +190,10 @@ def _say(result: dict[str, Any]) -> str:
         lines.append(f"Entered {count('entered')}; already there {count('there')}; refused {count('refuse')}. "
                      f"Tags in use there now: {result['after']}.")
     else:
+        again = ("Run it again with --write to enter them." if count("enter")
+                 else "There is nothing to enter; a definition that reads differently is changed on the Tags page.")
         lines.append(f"Nothing was written. To enter {count('enter')}; already there {count('there')}; "
-                     f"refused {count('refuse')}. Run it again with --write to enter them.")
+                     f"refused {count('refuse')}. {again}")
     return "\n".join(lines)
 
 

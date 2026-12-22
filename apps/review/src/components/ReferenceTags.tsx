@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
+  createReferenceSector,
   createReferenceTag,
+  loadReferenceSector,
+  loadReferenceSectors,
   loadReferenceTag,
   loadReferenceTagWorklist,
   loadReferenceTags,
   loadReferenceUntagged,
+  placeReferenceSectors,
   revokeReferenceTagLink,
   rewordReferenceTag,
   setReferenceTagRetired,
@@ -15,7 +19,10 @@ import {
 import { useLatest } from "../utils/latest";
 import { fmtContracts, fmtDay, fmtPhrases } from "../utils/referenceFormat";
 import CopyLinkButton from "./CopyLinkButton";
+import DefinitionText, { DefinitionInline } from "./DefinitionText";
 import type {
+  ReferenceSectorResponse,
+  ReferenceSectorsResponse,
   ReferenceTagResponse,
   ReferenceTagStatement,
   ReferenceTagWorklistLine,
@@ -44,9 +51,18 @@ export function tagsPath(
     opening?: boolean;
     retired?: boolean;
     left?: boolean;
+    /** The sectors over the tags: the board, or one sector's page. */
+    sectors?: boolean;
+    sector?: string | null;
   } = {},
 ): string {
   const query = new URLSearchParams({ view: "tags" });
+  if (opts.sectors) {
+    query.set("sectors", "1");
+    if (opts.sector) query.set("sector", opts.sector);
+    if (opts.retired) query.set("retired", "1");
+    return `/reference/activity?${query.toString()}`;
+  }
   if (opts.tag) query.set("tag", opts.tag);
   if (opts.tag && opts.work) query.set("work", "1");
   if (opts.tag && opts.work && opts.q) query.set("tq", opts.q);
@@ -65,11 +81,17 @@ export const viaWords = (via: string | null) =>
   via === null ? "picked by hand" : via === VIA_LINKED ? "listed as a linked spelling" : `search: ${via}`;
 
 const REL_WORD = { belongs: "belongs", does_not_belong: "does not belong" } as const;
+/* The two counts of what waits for a person, said once and shown on hover wherever a count stands. */
+export const UNDECIDED_MEANS = "Phrases that the searches used for this tag list, with no statement yet";
+export const TO_LOOK_AT_MEANS = "A ticked phrase that reads differently now, or a linked spelling with no statement";
 
 export function useReferenceTags(active: boolean) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const tagId = active ? searchParams.get("tag") : null;
+  // the sectors over the tags: ?sectors=1 is the board, ?sector= one sector's page
+  const sectorsMode = active && searchParams.get("sectors") === "1";
+  const sectorId = sectorsMode ? searchParams.get("sector") : null;
+  const tagId = active && !sectorsMode ? searchParams.get("tag") : null;
   const work = tagId !== null && searchParams.get("work") === "1";
   const unused = work && searchParams.get("unused") === "1";
   const opening = work && searchParams.get("opening") === "1";
@@ -95,6 +117,10 @@ export function useReferenceTags(active: boolean) {
   const [worklistError, setWorklistError] = useState("");
   const [untagged, setUntagged] = useState<ReferenceUntaggedResponse | null>(null);
   const [untaggedError, setUntaggedError] = useState("");
+  const [sectors, setSectors] = useState<ReferenceSectorsResponse | null>(null);
+  const [sectorsError, setSectorsError] = useState("");
+  const [sector, setSector] = useState<ReferenceSectorResponse | null>(null);
+  const [sectorMissing, setSectorMissing] = useState(false);
   const [reviewer, setReviewer] = useState(() => localStorage.getItem("floracco_reviewer") ?? "");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -103,6 +129,8 @@ export function useReferenceTags(active: boolean) {
   const beginDetail = useLatest();
   const beginWork = useLatest();
   const beginLeft = useLatest();
+  const beginSectors = useLatest();
+  const beginSector = useLatest();
 
   useEffect(() => {
     if (!active) return;
@@ -181,6 +209,38 @@ export function useReferenceTags(active: boolean) {
       .catch((e: Error) => fresh() && setUntaggedError(e.message));
   }, [left, saved, beginLeft]);
 
+  // The sectors and the tags placed under them: for the board, and for the line on a tag's page.
+  useEffect(() => {
+    if (!active) return;
+    const fresh = beginSectors();
+    loadReferenceSectors("activity", retired)
+      .then((res) => {
+        if (!fresh()) return;
+        setSectors(res);
+        setSectorsError("");
+      })
+      .catch((e: Error) => fresh() && setSectorsError(e.message));
+  }, [active, retired, saved, beginSectors]);
+
+  const shownSector = useRef<string | null>(null);
+  useEffect(() => {
+    setSectorMissing(false);
+    if (shownSector.current !== sectorId) setSector(null);
+    shownSector.current = sectorId;
+    if (!sectorId) {
+      beginSector();
+      return;
+    }
+    const fresh = beginSector();
+    loadReferenceSector(sectorId)
+      .then((d) => fresh() && setSector(d))
+      .catch(() => {
+        if (!fresh()) return;
+        setSector(null);
+        setSectorMissing(true);
+      });
+  }, [sectorId, saved, beginSector]);
+
   /** Run one signed statement, then read the tags, the open tag and its worklist again. */
   const act = async (statement: (initials: string) => Promise<unknown>): Promise<boolean> => {
     const initials = reviewer.trim();
@@ -229,6 +289,14 @@ export function useReferenceTags(active: boolean) {
     actionError,
     clearActionError: () => setActionError(""),
     act,
+    sectorsMode,
+    sectorId,
+    sectors,
+    sectorsError,
+    sector,
+    sectorMissing,
+    openSectors: () => navigate(tagsPath({ sectors: true, retired })),
+    openSector: (id: string) => navigate(tagsPath({ sectors: true, sector: id, retired })),
     openTag: (id: string) => navigate(tagsPath({ tag: id, retired })),
     openOverview: () => navigate(tagsPath({ retired })),
     openWorklist: (q = "", withOpening = false) => {
@@ -239,18 +307,88 @@ export function useReferenceTags(active: boolean) {
     setOpening: (value: boolean) =>
       navigate(tagsPath({ tag: tagId, work: true, q: search, unused, opening: value, retired }), { replace: true }),
     setRetired: (value: boolean) =>
-      navigate(tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value, left }), { replace: true }),
+      navigate(
+        sectorsMode
+          ? tagsPath({ sectors: true, sector: sectorId, retired: value })
+          : tagsPath({ tag: tagId, work, q: search, unused, opening, retired: value, left }),
+        { replace: true },
+      ),
   };
 }
 
 type TagsState = ReturnType<typeof useReferenceTags>;
 
 /** The rail in Tags: the tags with their numbers. */
-export function TagsRail({ t }: { t: TagsState }) {
-  const tags = t.list?.tags ?? [];
+function LevelSwitch({ t }: { t: TagsState }) {
+  return (
+    <div className="db-tabs ref-level">
+      <button type="button" className={t.sectorsMode ? "db-tab" : "db-tab is-active"} onClick={t.openOverview}>
+        Tags
+      </button>
+      <button type="button" className={t.sectorsMode ? "db-tab is-active" : "db-tab"} onClick={t.openSectors}>
+        Sectors
+      </button>
+    </div>
+  );
+}
+
+/** The rail in Sectors: the sectors with the tags and contracts under each. */
+function SectorsRail({ t }: { t: TagsState }) {
+  const sectors = t.sectors?.sectors ?? [];
   return (
     <>
       <div className="ref-tags-rail-head">
+        <LevelSwitch t={t} />
+        <button type="button" className={t.sectorId ? "ref-word-review" : "ref-word-review is-active"} onClick={t.openSectors}>
+          All sectors
+          <span className="ref-word-review-count">board</span>
+        </button>
+        {t.sectors && t.sectors.retired_total > 0 && (
+          <label className="db-show-hidden" title="Also list the sectors that were retired">
+            <input type="checkbox" checked={t.retired} onChange={(e) => t.setRetired(e.target.checked)} />
+            Retired sectors ({t.sectors.retired_total})
+          </label>
+        )}
+        <p className={t.sectorsError ? "db-count error-text" : "db-count muted"}>
+          {t.sectorsError
+            ? t.sectorsError
+            : t.sectors
+              ? sectors.length === 0
+                ? "No sectors"
+                : `${sectors.length} sector${sectors.length === 1 ? "" : "s"}`
+              : "Loading…"}
+        </p>
+      </div>
+      <ul className="db-results">
+        {sectors.map((sector) => (
+          <li key={sector.tag_id}>
+            <button
+              type="button"
+              className={t.sectorId === sector.tag_id ? "db-result is-active" : "db-result"}
+              onClick={() => t.openSector(sector.tag_id)}
+            >
+              <span className="db-result-title">
+                {sector.label}
+                {sector.status === "retired" && <span className="ref-word-count">retired</span>}
+              </span>
+              <span className="db-result-meta muted">
+                {sector.groups.length.toLocaleString()} tag{sector.groups.length === 1 ? "" : "s"} · {fmtContracts(sector.contracts)}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+export function TagsRail({ t }: { t: TagsState }) {
+  const tags = t.list?.tags ?? [];
+  if (t.sectorsMode) return <SectorsRail t={t} />;
+  return (
+    <>
+      <div className="ref-tags-rail-head">
+        <LevelSwitch t={t} />
         <button type="button" className={t.tagId ? "ref-word-review" : "ref-word-review is-active"} onClick={t.openOverview}>
           All tags
           <span className="ref-word-review-count">new tag</span>
@@ -279,7 +417,8 @@ export function TagsRail({ t }: { t: TagsState }) {
               </span>
               <span className="db-result-meta muted">
                 {fmtPhrases(tag.phrases)} · {fmtContracts(tag.contracts)}
-                {tag.to_look_at > 0 ? ` · ${tag.to_look_at.toLocaleString()} to look at` : ""}
+                {tag.undecided > 0 && <span title={UNDECIDED_MEANS}> · {tag.undecided.toLocaleString()} undecided</span>}
+                {tag.to_look_at > 0 && <span title={TO_LOOK_AT_MEANS}> · {tag.to_look_at.toLocaleString()} to look at</span>}
               </span>
             </button>
           </li>
@@ -309,12 +448,15 @@ function TagWordingForm({
   submit,
   onSave,
   onCancel,
+  hint = { label: "Silk", definition: "Phrases that name…" },
 }: {
   t: TagsState;
   start: { label: string; definition: string };
   submit: string;
   onSave: (label: string, definition: string) => Promise<boolean>;
   onCancel?: () => void;
+  /** The greyed examples in the empty fields; a tag's by default. */
+  hint?: { label: string; definition: string };
 }) {
   const [label, setLabel] = useState(start.label);
   const [definition, setDefinition] = useState(start.definition);
@@ -324,17 +466,20 @@ function TagWordingForm({
     <div className="ref-tag-form">
       <label>
         <span className="db-sort-label">Name</span>
-        <input type="text" value={label} maxLength={80} placeholder="Silk" onChange={(e) => setLabel(e.target.value)} />
+        <input type="text" value={label} maxLength={80} placeholder={hint.label} onChange={(e) => setLabel(e.target.value)} />
       </label>
       <label>
         <span className="db-sort-label">What belongs under it</span>
         <textarea
           rows={3}
           value={definition}
-          maxLength={2000}
-          placeholder="Phrases that name…"
+          maxLength={4000}
+          placeholder={hint.definition}
           onChange={(e) => setDefinition(e.target.value)}
         />
+        <span className="muted ref-tag-form-hint">
+          Put *asterisks* around an Italian word to set it in italics. Write a link as [words](https://address).
+        </span>
       </label>
       <div className="ref-tag-actions">
         <button
@@ -372,7 +517,7 @@ function TagsLeft({ t, openPhrase }: { t: TagsState; openPhrase: (id: number) =>
     <div className="ref-term-block">
       <p className="ref-block-label">In no tag ({left.phrases.length.toLocaleString()})</p>
       {left.phrases.length === 0 ? (
-        <p className="muted">Every phrase in use stands under a tag.</p>
+        <p className="muted">Every phrase in use has a tag.</p>
       ) : (
         <>
           <ul className="ref-records ref-tag-statements">
@@ -426,7 +571,7 @@ function TagsOverview({ t, openPhrase }: { t: TagsState; openPhrase: (id: number
       )}
       {cover && leftPhrases > 0 && (
         <p className="muted ref-note">
-          {fmtPhrases(leftPhrases)} on {fmtContracts(cover.contracts_untagged)} stand under no tag.{" "}
+          {fmtPhrases(leftPhrases)} on {fmtContracts(cover.contracts_untagged)} have no tag.{" "}
           <button type="button" className="link-like" onClick={() => t.setLeft(!t.left)}>
             {t.left ? "Back to the new tag" : "List them, most contracts first"}
           </button>
@@ -509,7 +654,7 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
         </div>
         <CopyLinkButton path={tagsPath({ tag: detail.tag_id })} title="Copy a link to this tag" />
       </div>
-      <p className="ref-tag-definition">{detail.definition}</p>
+      <DefinitionText text={detail.definition} />
       <p className="muted ref-term-meta">
         {fmtPhrases(detail.phrases)}, on {fmtContracts(detail.contracts)}. Created by {detail.created_by},{" "}
         {fmtDay(detail.created_at)}.
@@ -517,6 +662,8 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
           ? ` Retired by ${detail.retired_by}, ${fmtDay(detail.retired_at)}.`
           : ""}
       </p>
+
+      {!retired && <TagSectorLine t={t} detail={detail} />}
 
       <TagSigner t={t} />
       <div className="ref-tag-actions">
@@ -701,7 +848,7 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
                 </span>
                 {(step.event === "created" || step.event === "reworded") && (
                   <>
-                    : <strong>{step.label}</strong>. {step.definition}
+                    : <strong>{step.label}</strong>. <DefinitionInline text={step.definition} />
                   </>
                 )}
               </li>
@@ -727,18 +874,32 @@ function LinePhrase({ text, matched, restFrom }: { text: string; matched: string
 
 const ALONG_WORD = { linked: " · linked spelling", opening: " · same after the opening word" } as const;
 
+/** Letter by letter as the server compares text: capitals, accents and the kind of
+ *  apostrophe set aside. The result is as long as the text, so a place in it is a
+ *  place in the text. */
+function plain(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const base = ch.normalize("NFD")[0].toLowerCase();
+    out += base.length === ch.length ? base : ch;
+  }
+  return out.replace(/[’‘`´]/g, "'");
+}
+
 /** A phrase with what the search matched marked: the words typed wherever they
- *  stand, and the forms brought along as whole words. Capitals aside. */
+ *  stand, and the forms brought along as whole words. Capitals and accents aside
+ *  (a search for sicurta marks sicurtà). A mark inside a word takes no room of its
+ *  own, so the word reads as it is written (cambiamonete, not "cambi amonete"). */
 function MarkedMatch({ text, matched }: { text: string; matched: string[] }) {
   const ranges: [number, number][] = [];
-  const lower = text.toLowerCase();
+  const lower = plain(text);
+  const letter = (at: number) => /\p{L}/u.test(lower[at] ?? "");
   matched.forEach((piece, i) => {
-    const needle = piece.toLowerCase();
+    const needle = plain(piece);
     if (!needle) return;
     let at = lower.indexOf(needle);
     while (at !== -1) {
-      const whole =
-        i === 0 || (!/\p{L}/u.test(lower[at - 1] ?? "") && !/\p{L}/u.test(lower[at + needle.length] ?? ""));
+      const whole = i === 0 || (!letter(at - 1) && !letter(at + needle.length));
       if (whole) ranges.push([at, at + needle.length]);
       at = lower.indexOf(needle, at + needle.length);
     }
@@ -751,7 +912,7 @@ function MarkedMatch({ text, matched }: { text: string; matched: string[] }) {
     if (from < done) return;
     if (from > done) parts.push(<span key={`t${i}`}>{text.slice(done, from)}</span>);
     parts.push(
-      <mark key={`m${i}`} className="ref-word-hit">
+      <mark key={`m${i}`} className={letter(from - 1) || letter(to) ? "ref-word-hit is-inside" : "ref-word-hit"}>
         {text.slice(from, to)}
       </mark>,
     );
@@ -850,7 +1011,7 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
           Back to the tag
         </button>
       </div>
-      <p className="ref-tag-definition">{detail.definition}</p>
+      <DefinitionText text={detail.definition} />
 
       <div className="ref-tag-searchbar">
         <input
@@ -882,7 +1043,7 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
               , and phrases with <em>{work.brought.join(", ")}</em>, stated to be the same word
             </>
           )}
-          : {fmtPhrases(work.undecided.phrases)} to decide, on {fmtContracts(work.undecided.contracts)};{" "}
+          : {fmtPhrases(work.undecided.phrases)} undecided, on {fmtContracts(work.undecided.contracts)};{" "}
           {work.stated.toLocaleString()} already stated. Linked spellings share a line
           {work.opening ? (
             <>
@@ -897,7 +1058,7 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
 
       {work && work.q && (
         <div className="ref-term-block">
-          <p className="ref-block-label">To decide ({work.undecided.phrases.toLocaleString()})</p>
+          <p className="ref-block-label">Undecided ({work.undecided.phrases.toLocaleString()})</p>
           {open.length === 0 ? (
             <p className="muted">{work.lines.length === 0 ? "No phrase contains these words." : "All decided."}</p>
           ) : (
@@ -1020,13 +1181,323 @@ function TagWorklist({ t, detail, openPhrase }: { t: TagsState; detail: Referenc
 }
 
 /** The right-hand side in Tags: the overview with the new-tag form, a tag's page, or its worklist. */
+/* Sectors (decisions of 21 December 2026). A sector stands over the tags. A person places
+ * each tag under one sector; nobody ticks a phrase into a sector, it gets there through
+ * the tags it stands under. The board lists every tag with a picker, and all the picks
+ * made are stated together, signed. */
+
+const SECTOR_HINT = { label: "Silk", definition: "The firms that…" };
+
+/** On a tag's page: the sector it stands under, and a way to place it under another. */
+function TagSectorLine({ t, detail }: { t: TagsState; detail: ReferenceTagResponse }) {
+  const [changing, setChanging] = useState(false);
+  const [pick, setPick] = useState("");
+  useEffect(() => {
+    setChanging(false);
+    setPick(detail.sector?.sector_id ?? "");
+  }, [detail.tag_id, detail.sector?.sector_id]);
+  const sectors = (t.sectors?.sectors ?? []).filter((sc) => sc.status === "active");
+  if (sectors.length === 0 && !detail.sector) return null;
+  const signed = t.reviewer.trim() !== "";
+  const standing = detail.sector?.sector_id ?? "";
+  return (
+    <p className="ref-word-different ref-tag-sector">
+      <span className="muted">Sector</span>
+      {detail.sector ? (
+        <>
+          <button type="button" className="ref-tag-search" onClick={() => t.openSector(detail.sector!.sector_id)}>
+            {detail.sector.label}
+          </button>
+          <span className="muted ref-link-by">
+            {detail.sector.by}, {fmtDay(detail.sector.at)}
+          </span>
+        </>
+      ) : (
+        <span className="muted">none yet</span>
+      )}
+      {changing ? (
+        <>
+          <select value={pick} onChange={(e) => setPick(e.target.value)}>
+            <option value="">no sector</option>
+            {sectors.map((sc) => (
+              <option key={sc.tag_id} value={sc.tag_id}>
+                {sc.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="link-like"
+            disabled={t.busy || !signed || pick === standing}
+            title={signed ? undefined : "Type your initials first"}
+            onClick={() =>
+              t.act((reviewer) =>
+                placeReferenceSectors("activity", { reviewer, placements: [{ tag_id: detail.tag_id, sector_id: pick || null }] }),
+              )
+            }
+          >
+            State
+          </button>
+          <button type="button" className="link-like" onClick={() => setChanging(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" className="link-like" onClick={() => setChanging(true)}>
+          {detail.sector ? "Change" : "Place"}
+        </button>
+      )}
+    </p>
+  );
+}
+
+/** Every tag in use with a sector picker: the picks are stated together. */
+function SectorsBoard({ t }: { t: TagsState }) {
+  const data = t.sectors;
+  // tag -> the sector picked here ("" for none); only what differs from what stands is sent
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  if (!data) {
+    return (
+      <div className="ref-overview">
+        <p className="eyebrow">Economic activities</p>
+        <h2>Sectors</h2>
+        <p className={t.sectorsError ? "error-text" : "muted"}>{t.sectorsError || "Loading…"}</p>
+      </div>
+    );
+  }
+  const sectors = data.sectors.filter((sc) => sc.status === "active");
+  const standing = (id: string) => data.groups.find((g) => g.tag_id === id)?.sector?.sector_id ?? "";
+  const changed = data.groups.filter((g) => g.tag_id in picks && picks[g.tag_id] !== standing(g.tag_id));
+  const rows = onlyOpen ? data.groups.filter((g) => !g.sector || g.tag_id in picks) : data.groups;
+  const cover = data.coverage;
+  const open = cover.groups - cover.groups_placed;
+  const signed = t.reviewer.trim() !== "";
+  return (
+    <div className="ref-overview">
+      <p className="eyebrow">Economic activities</p>
+      <h2>Sectors</h2>
+      <p className="muted ref-note ref-words-note">
+        A sector is a group of tags. Each tag belongs to one sector. A phrase is counted in a sector when one of its
+        tags belongs to that sector.
+      </p>
+      <p className="muted ref-note">
+        {cover.groups_placed.toLocaleString()} of the {cover.groups.toLocaleString()} tags have a sector.
+        {cover.contracts_in_a_sector > 0 &&
+          ` ${cover.contracts_in_a_sector.toLocaleString()} of the ${cover.contracts_with_phrase.toLocaleString()} contracts with a phrase are counted in a sector.`}
+        {cover.contracts_in_several_sectors > 0 &&
+          ` ${cover.contracts_in_several_sectors.toLocaleString()} of them ${
+            cover.contracts_in_several_sectors === 1 ? "is" : "are"
+          } counted in more than one sector.`}
+      </p>
+
+      <TagSigner t={t} />
+      <div className="ref-tag-actions">
+        <button type="button" className="pill-button" onClick={() => setAdding((on) => !on)}>
+          New sector
+        </button>
+      </div>
+      {(adding || sectors.length === 0) && (
+        <TagWordingForm
+          t={t}
+          start={{ label: "", definition: "" }}
+          submit="Create sector"
+          hint={SECTOR_HINT}
+          onCancel={sectors.length === 0 ? undefined : () => setAdding(false)}
+          onSave={async (label, definition) => {
+            const ok = await t.act((reviewer) => createReferenceSector("activity", { reviewer, label, definition }));
+            if (ok) setAdding(false);
+            return ok;
+          }}
+        />
+      )}
+
+      {sectors.length > 0 && data.groups.length > 0 && (
+        <div className="ref-term-block">
+          <div className="ref-sector-save">
+            <p className="ref-block-label">Tags ({data.groups.length.toLocaleString()})</p>
+            <label className="db-show-hidden ref-sector-open">
+              <input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} />
+              Without a sector ({open.toLocaleString()})
+            </label>
+            <button
+              type="button"
+              className="pill-button is-primary"
+              disabled={t.busy || !signed || changed.length === 0}
+              title={signed ? undefined : "Type your initials first"}
+              onClick={async () => {
+                const ok = await t.act((reviewer) =>
+                  placeReferenceSectors("activity", {
+                    reviewer,
+                    placements: changed.map((g) => ({ tag_id: g.tag_id, sector_id: picks[g.tag_id] || null })),
+                  }),
+                );
+                if (ok) setPicks({});
+              }}
+            >
+              State{changed.length > 0 ? ` (${changed.length.toLocaleString()})` : ""}
+            </button>
+            {changed.length > 0 && (
+              <button type="button" className="link-like" onClick={() => setPicks({})}>
+                Clear
+              </button>
+            )}
+          </div>
+          <ul className="ref-sector-board">
+            {rows.map((g) => {
+              const value = g.tag_id in picks ? picks[g.tag_id] : (g.sector?.sector_id ?? "");
+              const unsaved = value !== (g.sector?.sector_id ?? "");
+              return (
+                <li key={g.tag_id} className={unsaved ? "is-unsaved" : undefined}>
+                  <button type="button" className="link-like ref-sector-tag" onClick={() => t.openTag(g.tag_id)}>
+                    {g.label}
+                  </button>
+                  <span className="muted">
+                    {fmtPhrases(g.phrases)} · {fmtContracts(g.contracts)}
+                  </span>
+                  <div className="ref-sector-pick">
+                    <select
+                      value={value}
+                      onChange={(e) => setPicks((now) => ({ ...now, [g.tag_id]: e.target.value }))}
+                    >
+                      <option value="">no sector</option>
+                      {sectors.map((sc) => (
+                        <option key={sc.tag_id} value={sc.tag_id}>
+                          {sc.label}
+                        </option>
+                      ))}
+                    </select>
+                    {(unsaved || g.sector) && (
+                      <span className="muted ref-link-by">
+                        {unsaved ? "not stated yet" : `${g.sector!.by}, ${fmtDay(g.sector!.at)}`}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {rows.length === 0 && <p className="muted">Every tag has a sector.</p>}
+        </div>
+      )}
+      {sectors.length > 0 && data.groups.length === 0 && <p className="muted">No tag to place yet.</p>}
+    </div>
+  );
+}
+
+/** One sector: its definition and the tags in it. */
+function SectorPage({ t, detail }: { t: TagsState; detail: ReferenceSectorResponse }) {
+  const [rewording, setRewording] = useState(false);
+  useEffect(() => setRewording(false), [detail.tag_id]);
+  const signed = t.reviewer.trim() !== "";
+  const retired = detail.status === "retired";
+  // the earlier wordings stay in the change log; the page names only the last hand
+  const reworded = [...detail.history].reverse().find((step) => step.event === "reworded");
+  return (
+    <div className="ref-term">
+      <div className="page-head">
+        <div>
+          <p className="eyebrow">{retired ? "Sector · retired" : "Sector"}</p>
+          <h2 className="ref-term-value">{detail.label}</h2>
+        </div>
+        <CopyLinkButton path={tagsPath({ sectors: true, sector: detail.tag_id })} title="Copy a link to this sector" />
+      </div>
+      <DefinitionText text={detail.definition} />
+      <p className="muted ref-term-meta">
+        {detail.groups.length.toLocaleString()} tag{detail.groups.length === 1 ? "" : "s"}, {fmtPhrases(detail.phrases)} on{" "}
+        {fmtContracts(detail.contracts)}. Created by {detail.created_by}, {fmtDay(detail.created_at)}.
+        {reworded ? ` Last reworded by ${reworded.by}, ${fmtDay(reworded.at)}.` : ""}
+        {retired && detail.retired_by && detail.retired_at
+          ? ` Retired by ${detail.retired_by}, ${fmtDay(detail.retired_at)}.`
+          : ""}
+      </p>
+
+      <TagSigner t={t} />
+      <div className="ref-tag-actions">
+        <button type="button" className="pill-button" onClick={() => setRewording((on) => !on)}>
+          Reword
+        </button>
+        <button
+          type="button"
+          className="pill-button"
+          disabled={t.busy || !signed}
+          title={signed ? (retired ? undefined : "Its tags have no sector until it is restored.") : "Type your initials first"}
+          onClick={() => t.act((reviewer) => setReferenceTagRetired(detail.tag_id, !retired, { reviewer }))}
+        >
+          {retired ? "Restore" : "Retire"}
+        </button>
+      </div>
+      {rewording && (
+        <TagWordingForm
+          t={t}
+          start={{ label: detail.label, definition: detail.definition }}
+          submit="Save wording"
+          hint={SECTOR_HINT}
+          onCancel={() => setRewording(false)}
+          onSave={async (label, definition) => {
+            const ok = await t.act((reviewer) => rewordReferenceTag(detail.tag_id, { reviewer, label, definition }));
+            if (ok) setRewording(false);
+            return ok;
+          }}
+        />
+      )}
+
+      <div className="ref-term-block">
+        <p className="ref-block-label">Tags in this sector ({detail.groups.length.toLocaleString()})</p>
+        {detail.groups.length === 0 ? (
+          <p className="muted">
+            None yet.{" "}
+            <button type="button" className="link-like" onClick={t.openSectors}>
+              Open the board
+            </button>
+          </p>
+        ) : (
+          <ul className="ref-records">
+            {detail.groups.map((g) => (
+              <li key={g.tag_id}>
+                <button type="button" className="db-result" onClick={() => t.openTag(g.tag_id)}>
+                  <span className="db-result-title">{g.label}</span>
+                  <span className="db-result-meta muted">
+                    {fmtPhrases(g.phrases)} · {fmtContracts(g.contracts)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+    </div>
+  );
+}
+
 export function TagsPane({ t, openPhrase }: { t: TagsState; openPhrase: (id: number) => void }) {
   // an error belongs to the screen it happened on
   useEffect(() => {
     t.clearActionError();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t.tagId, t.work]);
+  }, [t.tagId, t.work, t.sectorsMode, t.sectorId]);
 
+  if (t.sectorsMode) {
+    if (!t.sectorId) return <SectorsBoard t={t} />;
+    if (t.sector) return <SectorPage t={t} detail={t.sector} />;
+    return (
+      <div className="ref-term">
+        <p className="eyebrow">Sector</p>
+        {t.sectorMissing ? (
+          <>
+            <h2>Not a sector on this site</h2>
+            <button type="button" className="link-like" onClick={t.openSectors}>
+              Show all sectors
+            </button>
+          </>
+        ) : (
+          <p className="muted">Loading…</p>
+        )}
+      </div>
+    );
+  }
   if (!t.tagId) return <TagsOverview t={t} openPhrase={openPhrase} />;
   if (t.notFound) {
     return (
