@@ -19,7 +19,7 @@ import {
 import { useLatest } from "../utils/latest";
 import { fmtContracts, fmtDay, fmtPhrases } from "../utils/referenceFormat";
 import CopyLinkButton from "./CopyLinkButton";
-import DefinitionText, { DefinitionInline } from "./DefinitionText";
+import DefinitionText from "./DefinitionText";
 import type {
   ReferenceSectorResponse,
   ReferenceSectorsResponse,
@@ -638,13 +638,13 @@ function StatementRow({
   );
 }
 
-const EVENT_WORD = { created: "Created", reworded: "Reworded", retired: "Retired", restored: "Restored" } as const;
-
 function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTagResponse; openPhrase: (id: number) => void }) {
   const [rewording, setRewording] = useState(false);
   useEffect(() => setRewording(false), [detail.tag_id]);
   const signed = t.reviewer.trim() !== "";
   const retired = detail.status === "retired";
+  // the earlier wordings stay in the change log; the page names only the last hand
+  const reworded = [...detail.history].reverse().find((step) => step.event === "reworded");
   return (
     <div className="ref-term">
       <div className="page-head">
@@ -658,6 +658,7 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
       <p className="muted ref-term-meta">
         {fmtPhrases(detail.phrases)}, on {fmtContracts(detail.contracts)}. Created by {detail.created_by},{" "}
         {fmtDay(detail.created_at)}.
+        {reworded ? ` Last reworded by ${reworded.by}, ${fmtDay(reworded.at)}.` : ""}
         {retired && detail.retired_by && detail.retired_at
           ? ` Retired by ${detail.retired_by}, ${fmtDay(detail.retired_at)}.`
           : ""}
@@ -837,25 +838,6 @@ function TagPage({ t, detail, openPhrase }: { t: TagsState; detail: ReferenceTag
         </div>
       )}
 
-      {detail.history.length > 1 && (
-        <div className="ref-term-block">
-          <p className="ref-block-label">History</p>
-          <ul className="ref-tag-history">
-            {detail.history.map((step, i) => (
-              <li key={i}>
-                <span className="muted">
-                  {EVENT_WORD[step.event]} by {step.by}, {fmtDay(step.at)}
-                </span>
-                {(step.event === "created" || step.event === "reworded") && (
-                  <>
-                    : <strong>{step.label}</strong>. <DefinitionInline text={step.definition} />
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   );
 }

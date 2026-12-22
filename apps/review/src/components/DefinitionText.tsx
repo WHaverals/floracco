@@ -72,8 +72,3 @@ export default function DefinitionText({ text }: { text: string }) {
     </div>
   );
 }
-
-/** A definition inside a line of running text, as in a wording's history. */
-export function DefinitionInline({ text }: { text: string }) {
-  return <>{marked(text.replace(/\s*\n\s*/g, " "), "i")}</>;
-}
